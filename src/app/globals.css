@@ -1,0 +1,135 @@
+@import "tailwindcss";
+
+:root {
+  --paper-light: #f6eed9;
+  --paper-base: #efe3c4;
+  --paper-aged: #e3d2aa;
+  --paper-dark: #cfb98a;
+  --ink-primary: #23170e;
+  --ink-secondary: #574430;
+  --ink-muted: #7a644b;
+  --border-sepia: #856b49;
+  --border-sepia-strong: #59432a;
+  --accent-crimson: #8b261d;
+  --accent-prussian: #1f4b66;
+  --accent-forest: #2e5938;
+  --accent-ochre: #9c6b19;
+}
+
+* {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: radial-gradient(
+    ellipse at 50% 45%,
+    #f3e8cc 0%,
+    #e4d3ad 62%,
+    #cbb487 100%
+  );
+  color: var(--ink-primary);
+  font-family: var(--font-body), Georgia, "Times New Roman", serif;
+}
+
+.font-serif-atlas {
+  font-family: var(--font-display), Georgia, Cambria, "Times New Roman", serif;
+  letter-spacing: 0.04em;
+}
+
+/* Sharp-cornered antique paper sheet with double-rule cartographic border */
+.atlas-paper {
+  background: linear-gradient(
+    165deg,
+    rgba(247, 239, 218, 0.96) 0%,
+    rgba(238, 225, 193, 0.96) 65%,
+    rgba(229, 212, 174, 0.97) 100%
+  );
+  border: 1px solid #6e5638;
+  box-shadow:
+    inset 0 0 0 2px #f6eed9,
+    inset 0 0 0 3px rgba(110, 86, 56, 0.42),
+    0 10px 28px rgba(42, 28, 14, 0.26);
+  border-radius: 0;
+  color: var(--ink-primary);
+}
+
+.atlas-paper-subtle {
+  background: rgba(244, 235, 212, 0.94);
+  border: 1px solid #856b49;
+  box-shadow: 0 4px 14px rgba(42, 28, 14, 0.18);
+  border-radius: 0;
+  color: var(--ink-primary);
+}
+
+.atlas-btn {
+  background: linear-gradient(180deg, #f8f1df 0%, #e7d6b1 100%);
+  border: 1px solid #6e5638;
+  color: #23170e;
+  border-radius: 0;
+  transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
+}
+.atlas-btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #fcf8ed 0%, #eedfc0 100%);
+  border-color: #3d2c19;
+}
+.atlas-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.atlas-btn-primary {
+  background: linear-gradient(180deg, #9b2c22 0%, #781f17 100%);
+  border: 1px solid #4a110c;
+  box-shadow: inset 0 0 0 1px rgba(246, 238, 217, 0.28);
+  color: #f9f3e5;
+  border-radius: 0;
+  transition: filter 120ms ease;
+}
+.atlas-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.09);
+}
+.atlas-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.atlas-btn-maritime {
+  background: linear-gradient(180deg, #275878 0%, #1b3f57 100%);
+  border: 1px solid #102838;
+  box-shadow: inset 0 0 0 1px rgba(246, 238, 217, 0.25);
+  color: #f6eed9;
+  border-radius: 0;
+}
+.atlas-btn-maritime:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+/* Custom sepia scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(215, 197, 158, 0.45);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(110, 86, 56, 0.55);
+  border-radius: 0;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(89, 67, 42, 0.8);
+}

@@ -1,0 +1,14 @@
+node_modules/
+.next/
+out/
+dist/
+data/raw/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.env*.local
+.vercel/
+*.tsbuildinfo
+next-env.d.ts
+.peregrinu-rooms.json

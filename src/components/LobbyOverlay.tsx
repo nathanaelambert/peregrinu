@@ -1,0 +1,372 @@
+"use client";
+
+import React, { useState } from "react";
+import {
+  Check,
+  Compass,
+  Copy,
+  Crown,
+  Mountain,
+  Play,
+  Timer,
+  Users,
+} from "lucide-react";
+import { GameMode, RoomState } from "@/lib/types";
+
+interface LobbyOverlayProps {
+  room: RoomState | null;
+  playerId: string;
+  playerName: string;
+  onPlayerNameChange: (name: string) => void;
+  selectedMode: GameMode;
+  onSelectMode: (mode: GameMode) => void;
+  initialJoinCode: string;
+  busy: boolean;
+  errorMsg: string | null;
+  onStartSolo: () => void;
+  onCreateRoom: () => void;
+  onJoinRoom: (code: string) => void;
+  onHostStartMatch: () => void;
+  onLeaveRoom: () => void;
+}
+
+const MODE_CARDS: {
+  id: GameMode;
+  title: string;
+  time: string;
+  undo: string;
+  desc: string;
+  icon: React.ReactNode;
+}[] = [
+  {
+    id: "efficient",
+    title: "Efficient",
+    time: "5 min / round",
+    undo: "Undo Permitted",
+    desc: "Plan, test, and revise routes freely. 1 yr = 1,000 pts · 1,000 km land = 1,000 pts · 10,000 km sea = 1,000 pts.",
+    icon: <Compass className="w-4 h-4 text-[#8b261d]" />,
+  },
+  {
+    id: "quick",
+    title: "Quick",
+    time: "2 min / round",
+    undo: "No Undo",
+    desc: "Brisk historical expedition under time pressure. Every league traveled and season settled is permanent.",
+    icon: <Timer className="w-4 h-4 text-[#1f4b66]" />,
+  },
+  {
+    id: "adventurer",
+    title: "Adventurer",
+    time: "2 min / round",
+    undo: "Terrain & Currents",
+    desc: "Mountain ranges & deserts multiply overland cost up to 3.5x. Sea voyages are costly unless following ocean currents.",
+    icon: <Mountain className="w-4 h-4 text-[#2e5938]" />,
+  },
+];
+
+export default function LobbyOverlay({
+  room,
+  playerId,
+  playerName,
+  onPlayerNameChange,
+  selectedMode,
+  onSelectMode,
+  initialJoinCode,
+  busy,
+  errorMsg,
+  onStartSolo,
+  onCreateRoom,
+  onJoinRoom,
+  onHostStartMatch,
+  onLeaveRoom,
+}: LobbyOverlayProps) {
+  const [joinCode, setJoinCode] = useState(initialJoinCode);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const isHost = Boolean(
+    room?.players.find((p) => p.id === playerId)?.isHost
+  );
+  const activeMode = room ? room.mode : selectedMode;
+
+  const copyCode = () => {
+    if (!room) return;
+    navigator.clipboard.writeText(room.code);
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 1800);
+  };
+
+  const copyInviteLink = () => {
+    if (!room || typeof window === "undefined") return;
+    const url = `${window.location.origin}?room=${room.code}`;
+    navigator.clipboard.writeText(url);
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 1800);
+  };
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center p-4 pb-32 overflow-y-auto">
+      <div className="pointer-events-auto w-full max-w-2xl atlas-paper p-6 sm:p-8">
+        {/* Antique Atlas Cartouche Header */}
+        <div className="text-center border-b-2 border-double border-[#6e5638] pb-4 mb-5">
+          <div className="text-[11px] uppercase tracking-[0.28em] text-[#7a644b] font-semibold">
+            Orbis Terrarum · Anno Domini 1886–2019
+          </div>
+          <h1 className="font-serif-atlas text-4xl sm:text-5xl font-bold tracking-[0.14em] text-[#23170e] mt-1">
+            PEREGRINU
+          </h1>
+          <p className="text-sm italic text-[#574430] mt-1">
+            A Cartographic Game of Shifting Borders, Stagecoaches, Tall Ships &
+            Historical Migration
+          </p>
+        </div>
+
+        {errorMsg && (
+          <div className="mb-4 bg-[#8b261d]/12 border border-[#8b261d] px-3.5 py-2 text-xs text-[#6e1710] font-semibold">
+            {errorMsg}
+          </div>
+        )}
+
+        {!room ? (
+          <>
+            {/* Traveler Name */}
+            <div className="mb-4">
+              <label className="block text-[11px] font-bold uppercase tracking-widest text-[#574430] mb-1">
+                Traveler&apos;s Name
+              </label>
+              <input
+                type="text"
+                maxLength={24}
+                value={playerName}
+                onChange={(e) => onPlayerNameChange(e.target.value)}
+                placeholder="e.g. Alexander von Humboldt"
+                className="w-full bg-[#faf5e8] border border-[#6e5638] focus:border-[#8b261d] focus:outline-none px-3.5 py-2 text-sm text-[#23170e]"
+              />
+            </div>
+
+            {/* Game Modes */}
+            <div className="mb-5">
+              <label className="block text-[11px] font-bold uppercase tracking-widest text-[#574430] mb-1.5">
+                Expedition Rubric
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {MODE_CARDS.map((mc) => {
+                  const active = activeMode === mc.id;
+                  return (
+                    <button
+                      key={mc.id}
+                      type="button"
+                      onClick={() => onSelectMode(mc.id)}
+                      className={`text-left p-3 border transition cursor-pointer ${
+                        active
+                          ? "bg-[#e3d0a4] border-2 border-[#8b261d]"
+                          : "bg-[#f7f0dd]/80 border-[#856b49] hover:border-[#59432a]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-0.5">
+                        <span className="font-serif-atlas font-bold text-base text-[#23170e]">
+                          {mc.title}
+                        </span>
+                        {mc.icon}
+                      </div>
+                      <div className="text-[11px] font-bold text-[#8b261d] mb-1">
+                        {mc.time} · {mc.undo}
+                      </div>
+                      <p className="text-xs text-[#574430] leading-snug">
+                        {mc.desc}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Launch Solo or Host Room */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+              <button
+                disabled={busy}
+                onClick={onStartSolo}
+                className="atlas-btn-primary py-2.5 px-4 text-sm font-serif-atlas font-bold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>Begin Solo Expedition</span>
+              </button>
+
+              <button
+                disabled={busy}
+                onClick={onCreateRoom}
+                className="atlas-btn py-2.5 px-4 text-sm font-serif-atlas font-bold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Users className="w-4 h-4 text-[#8b261d]" />
+                <span>Host Salon (Up to 20)</span>
+              </button>
+            </div>
+
+            {/* Join Room by Code */}
+            <div className="bg-[#e8d9b6]/70 border border-[#856b49] p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              <div className="text-xs text-[#3d2c19] font-semibold shrink-0">
+                Join by Dispatch Code:
+              </div>
+              <input
+                type="text"
+                maxLength={8}
+                value={joinCode}
+                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                placeholder="6-LETTER CODE"
+                className="flex-1 bg-[#faf5e8] border border-[#6e5638] focus:border-[#1f4b66] focus:outline-none px-3 py-1.5 text-sm font-mono tracking-widest uppercase text-center sm:text-left text-[#23170e]"
+              />
+              <button
+                disabled={busy || joinCode.trim().length < 4}
+                onClick={() => onJoinRoom(joinCode)}
+                className="atlas-btn-maritime px-4 py-1.5 text-xs font-bold uppercase tracking-wider cursor-pointer disabled:opacity-40"
+              >
+                Enter Salon
+              </button>
+            </div>
+
+            <div className="mt-4 text-xs text-[#574430] leading-relaxed border-t border-[#856b49]/50 pt-3">
+              <strong className="text-[#23170e]">Laws of Passage:</strong>{" "}
+              Movement is strictly confined within the borders of your current
+              sovereign realm. Drive your <strong>Stagecoach</strong> with{" "}
+              <kbd className="px-1.5 py-0.5 bg-[#e3d2aa] border border-[#856b49] text-[#23170e] font-mono text-[11px]">
+                Arrow Keys
+              </kbd>
+              , sail between seaports of your realm, click any city to inspect
+              its history, and{" "}
+              <strong className="text-[#8b261d]">
+                settle in a city to let historical years pass
+              </strong>{" "}
+              until treaties or revolutions redraw the borders around you.
+            </div>
+          </>
+        ) : (
+          /* Multiplayer Room Lobby */
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#e6d6b0] border border-[#6e5638] p-4 mb-4">
+              <div>
+                <div className="text-[10px] uppercase tracking-widest text-[#574430] font-bold">
+                  Salon Dispatch Code ({room.players.length} / 20 Travelers)
+                </div>
+                <div className="font-mono text-3xl font-bold tracking-[0.22em] text-[#8b261d] mt-0.5">
+                  {room.code}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={copyCode}
+                  className="atlas-btn px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedCode ? (
+                    <Check className="w-3.5 h-3.5 text-[#2e5938]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedCode ? "Copied" : "Copy Code"}</span>
+                </button>
+                <button
+                  onClick={copyInviteLink}
+                  className="atlas-btn-maritime px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedLink ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedLink ? "Link Copied" : "Copy Invite Link"}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="mb-4">
+              <div className="text-[11px] font-bold uppercase tracking-widest text-[#574430] mb-1.5">
+                Expedition Mode {isHost ? "(Select)" : "(Chosen by Host)"}
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {MODE_CARDS.map((mc) => {
+                  const active = room.mode === mc.id;
+                  return (
+                    <button
+                      key={mc.id}
+                      disabled={!isHost}
+                      onClick={() => onSelectMode(mc.id)}
+                      className={`p-2.5 border text-left ${
+                        active
+                          ? "bg-[#e3d0a4] border-2 border-[#8b261d]"
+                          : "bg-[#f7f0dd]/70 border-[#856b49]"
+                      } ${isHost ? "cursor-pointer" : "cursor-default"}`}
+                    >
+                      <div className="font-serif-atlas font-bold text-sm flex items-center justify-between text-[#23170e]">
+                        <span>{mc.title}</span>
+                        {mc.icon}
+                      </div>
+                      <div className="text-[10px] text-[#8b261d] font-semibold mt-0.5">
+                        {mc.time}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="mb-5">
+              <div className="text-[11px] font-bold uppercase tracking-widest text-[#574430] mb-1.5">
+                Assembled Travelers
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto pr-1">
+                {room.players.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center gap-2 bg-[#faf5e8] border border-[#856b49] px-2.5 py-1.5 text-xs"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 border border-[#23170e] shrink-0"
+                      style={{ backgroundColor: p.color }}
+                    />
+                    <span className="font-bold text-[#23170e] truncate">
+                      {p.name}
+                    </span>
+                    {p.id === playerId && (
+                      <span className="text-[10px] italic text-[#1f4b66]">
+                        (You)
+                      </span>
+                    )}
+                    {p.isHost && (
+                      <Crown className="w-3.5 h-3.5 text-[#9c6b19] ml-auto shrink-0" />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <button
+                onClick={onLeaveRoom}
+                className="atlas-btn px-4 py-2 text-xs font-bold uppercase tracking-wider cursor-pointer"
+              >
+                Depart Salon
+              </button>
+
+              {isHost ? (
+                <button
+                  disabled={busy}
+                  onClick={onHostStartMatch}
+                  className="flex-1 atlas-btn-primary py-2.5 px-5 text-sm font-serif-atlas font-bold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>
+                    Commence 3-Round Match ({room.players.length}{" "}
+                    {room.players.length === 1 ? "Traveler" : "Travelers"})
+                  </span>
+                </button>
+              ) : (
+                <div className="flex-1 text-center text-xs italic text-[#574430] bg-[#e6d6b0]/60 border border-[#856b49] py-2.5 px-4">
+                  Awaiting host&apos;s signal to commence Round I...
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
