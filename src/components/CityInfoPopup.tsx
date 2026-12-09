@@ -3,6 +3,10 @@
 import React, { useMemo } from "react";
 import { Anchor, ExternalLink, Landmark, MapPin, X } from "lucide-react";
 import { getCountryColor } from "@/lib/countryColors";
+import {
+  getKingdomDisplayName,
+  splitSovereigntySpanByEra,
+} from "@/lib/countryEras";
 import { cityStateAtTick, tickToDateInfo } from "@/lib/geography";
 import { WorldMetaData } from "@/lib/solver";
 import { HistoricalCity } from "@/lib/types";
@@ -28,15 +32,21 @@ export default function CityInfoPopup({
   const curKingdom = meta.kingdoms[curState.k];
 
   const sovereigntyEras = useMemo(() => {
-    const eras: { s: number; e: number; k: string }[] = [];
+    const merged: { s: number; e: number; k: string }[] = [];
     for (const r of city.runs) {
-      if (eras.length > 0 && eras[eras.length - 1].k === r.k) {
-        eras[eras.length - 1].e = r.e;
+      if (merged.length > 0 && merged[merged.length - 1].k === r.k) {
+        merged[merged.length - 1].e = r.e;
       } else {
-        eras.push({ s: r.s, e: r.e, k: r.k });
+        merged.push({ s: r.s, e: r.e, k: r.k });
       }
     }
-    return eras;
+    const split: { s: number; e: number; k: string }[] = [];
+    for (const m of merged) {
+      for (const seg of splitSovereigntySpanByEra(m.k, m.s, m.e)) {
+        split.push({ s: seg.s, e: seg.e, k: seg.k });
+      }
+    }
+    return split;
   }, [city]);
 
   const latLabel = `${Math.abs(city.lat).toFixed(2)}° ${city.lat >= 0 ? "N" : "S"}`;
@@ -86,7 +96,7 @@ export default function CityInfoPopup({
               style={{ backgroundColor: getCountryColor(curState.k, curKingdom?.color || "#8c7a5b") }}
             />
             <span className="font-serif-atlas text-lg font-bold text-[#23170e]">
-              {curKingdom?.name || curState.k}
+              {getKingdomDisplayName(curState.k, displayedTick, curKingdom?.name)}
             </span>
           </button>
           <button
@@ -147,7 +157,7 @@ export default function CityInfoPopup({
                       style={{ backgroundColor: getCountryColor(era.k, kMeta?.color || "#8c7a5b") }}
                     />
                     <span className="font-bold text-[#23170e] truncate">
-                      {kMeta?.name || era.k}
+                      {getKingdomDisplayName(era.k, era.s, kMeta?.name)}
                     </span>
                   </button>
                   <button

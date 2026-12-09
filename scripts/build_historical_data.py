@@ -763,8 +763,6 @@ def main():
                     if ni == s_idx:
                         continue
                     other = final_slices[ni]
-                    if other["kingdomId"] == sl["kingdomId"]:
-                        continue
                     if max(sl["startTick"], other["startTick"]) <= min(sl["endTick"], other["endTick"]):
                         op = expanded_polys[ni]
                         for osp in op.geoms:
@@ -818,8 +816,6 @@ def main():
                     if ni == s_idx:
                         continue
                     other = final_slices[ni]
-                    if other["kingdomId"] == sl["kingdomId"]:
-                        continue
                     if max(sl["startTick"], other["startTick"]) <= min(sl["endTick"], other["endTick"]):
                         if expanded_polys[ni].intersects(hp):
                             has_enclave = True
@@ -854,7 +850,9 @@ def main():
             ys = [pt[1] for pt in ext]
             pbbox = [min(xs), min(ys), max(xs), max(ys)]
             rp = sp_poly.representative_point()
-            # Subtract ONLY the local 8x8 coast band tiles touching this single polygon!
+            # Subtract local coast band tiles AND any concurrent SAME-kingdom sub-slices
+            # so colonial sub-territories (e.g. French Morocco/Algeria/Tunisia) never draw
+            # internal lines inside a unified country!
             b_geom = sp_poly.boundary
             if coast_band_tree is not None:
                 cb_idxs = coast_band_tree.query(sp_poly)
@@ -862,6 +860,21 @@ def main():
                     b_geom = b_geom.difference(coast_band_tiles[int(cbi)])
                     if b_geom.is_empty:
                         break
+            if not b_geom.is_empty:
+                same_k_geoms = []
+                for ni in final_exp_tree.query(sp_poly.buffer(0.06)):
+                    ni = int(ni)
+                    if ni == s_idx:
+                        continue
+                    other = final_slices[ni]
+                    if other["kingdomId"] != sl["kingdomId"]:
+                        continue
+                    if max(sl["startTick"], other["startTick"]) <= min(sl["endTick"], other["endTick"]):
+                        for osp in expanded_polys[ni].geoms:
+                            if osp.intersects(sp_poly.buffer(0.06)):
+                                same_k_geoms.append(osp.buffer(0.05, quad_segs=2))
+                if same_k_geoms:
+                    b_geom = b_geom.difference(unary_union(same_k_geoms))
             internal_lines = extract_lines(b_geom, min_len_deg=0.025, tol=0.006)
             poly_meta.append({
                 "bbox": pbbox,

@@ -8,7 +8,53 @@ import {
   saveRoom,
   startMatchOnRoom,
 } from "@/lib/roomStore";
-import { GameMode, PlayerRoundSubmission } from "@/lib/types";
+import { CompactPathPoint, GameMode, PlayerRoundSubmission } from "@/lib/types";
+
+/**
+ * Keeps full path fidelity up to `maxPoints` without ever truncating the end of a journey.
+ * If a path exceeds `maxPoints`, preserves every milestone (start, end, cities, events,
+ * tick/medium/kingdom transitions) and uniformly thins only intermediate cruising samples.
+ */
+function compactSubmissionPath(
+  raw: CompactPathPoint[],
+  maxPoints = 2400
+): CompactPathPoint[] {
+  if (raw.length <= maxPoints) return raw;
+  const mustKeep = new Set<number>([0, raw.length - 1]);
+  for (let i = 1; i < raw.length - 1; i++) {
+    const p = raw[i];
+    const prev = raw[i - 1];
+    if (
+      p.cityId !== undefined ||
+      p.event ||
+      p.tick !== prev.tick ||
+      p.medium !== prev.medium ||
+      p.pawnState !== prev.pawnState ||
+      p.kingdomId !== prev.kingdomId
+    ) {
+      mustKeep.add(i);
+      mustKeep.add(i - 1);
+    }
+  }
+  const budget = Math.max(0, maxPoints - mustKeep.size);
+  const optionalIndices: number[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (!mustKeep.has(i)) optionalIndices.push(i);
+  }
+  const chosen = new Set<number>(mustKeep);
+  if (budget > 0 && optionalIndices.length > 0) {
+    const step = optionalIndices.length / budget;
+    for (let k = 0; k < budget; k++) {
+      const idx = optionalIndices[Math.min(optionalIndices.length - 1, Math.floor(k * step))];
+      chosen.add(idx);
+    }
+  }
+  const out: CompactPathPoint[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (chosen.has(i)) out.push(raw[i]);
+  }
+  return out;
+}
 
 export const runtime = "nodejs";
 export const preferredRegion = "iad1";
@@ -106,7 +152,9 @@ export async function POST(
           landKm: Math.round(Number(incoming.landKm || 0)),
           seaKm: Math.round(Number(incoming.seaKm || 0)),
           totalPoints: Math.round(Number(incoming.totalPoints || 0)),
-          path: Array.isArray(incoming.path) ? incoming.path.slice(0, 600) : [],
+          path: Array.isArray(incoming.path)
+            ? compactSubmissionPath(incoming.path, 2400)
+            : [],
           summarySteps: Array.isArray(incoming.summarySteps)
             ? incoming.summarySteps.slice(0, 80)
             : [],

@@ -3,6 +3,7 @@
 import React, { useMemo } from "react";
 import { BookOpen, ExternalLink, Landmark, MapPin, X } from "lucide-react";
 import { getCountryColor } from "@/lib/countryColors";
+import { getKingdomDisplayName } from "@/lib/countryEras";
 import { cityStateAtTick, tickToDateInfo } from "@/lib/geography";
 import { WorldMetaData } from "@/lib/solver";
 import { HistoricalCity, KingdomMeta } from "@/lib/types";
@@ -54,7 +55,7 @@ export default function CountryInfoPopup({
               style={{ backgroundColor: getCountryColor(kingdom.id, kingdom.color) }}
             />
             <h3 className="font-serif-atlas text-2xl font-bold text-[#23170e] leading-tight truncate">
-              {kingdom.name}
+              {getKingdomDisplayName(kingdom.id, displayedTick, kingdom.name)}
             </h3>
           </div>
         </div>
@@ -104,7 +105,11 @@ export default function CountryInfoPopup({
         {/* Cities in Country */}
         <div>
           <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-[#574430] font-bold mb-1.5">
-            <span>Cities in {kingdom.name} ({countryCities.length})</span>
+            <span>
+              Cities in{" "}
+              {getKingdomDisplayName(kingdom.id, displayedTick, kingdom.name)} (
+              {countryCities.length})
+            </span>
             <span className="text-[10px] font-normal italic lowercase text-[#7a644b]">
               click to inspect city
             </span>

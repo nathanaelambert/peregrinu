@@ -115,7 +115,13 @@ export interface CompactPathPoint {
   event?: string;
 }
 
+export type ChronicleEventKind =
+  | "arrival"
+  | "settlement_end"
+  | "country_switch";
+
 export interface ChronicleEntry {
+  kind?: ChronicleEventKind;
   text: string;
   tick: number;
   lat: number;

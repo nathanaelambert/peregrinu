@@ -3,10 +3,22 @@
 
 
 
+## 2026 Dec 08  - Major Interface Redesign
+## 2026 Dec 08 21:50 - Playwright
+1. Currently there are a lot of components. They are difficult to keep track of. Give them all a significant unique name (like "sail-hud-button" or "timeline-bar") so I can refer to the divs when using the dev tools. 
+2. From now one use playwright to test and visualize your changes if they affect visual elements. Look at the results.
 ## 2026 Dec 08 20:16 - Replay
 1. ![missing trail](image-6.png). Sometimes the trail disapears from the the replay.
 2. ![blocked boat](image-7.png). Sometimes the ship stays in one place during replay while it actually is supposed to be somewhere else. Thoroughly fix rendering during replay that no such weird actifacts happen. Make sure the trail appears correctly even though the globe might be rotating and the ship visibly moves faster. Also pay attention to the ship teleporting when in the 500km radius of the city and settling. This must be interpolated to smoothly move the boat to the city. And distance must be accounted.
-
+3. The replay is still broken. I am watching the replay for Taipei to Svolvaer but the the Optimal route shows a replay from Rostock germany to Jeju Japan. 
+4. The replay should not stop on cities where the player doesn't settle. If i wander from hamburg to brussel then sail from brussels to limbe then settle in limbe for 2 seasons, there is no need to stop on brussels as it is not a significant stop with settelment that redefines borders. 
+5. There is too much to read in the chronicles of movements. The chronicle must be simplified as follows: there is only 3 types of events: settlement ends, trip arrivals, country switch. A trip arrivals only contains the name of the city and country of arrival. Example: "Paris, France". A settlement end only contains the date of the end of the settlement period. Example. "Summer 1947". A country switch only contains the name of the old and new country. Example: "France → Germany".
+6. Show the event names as I mentioned in 5. I stil see things like "1957 - Sumer: Settled in Paris (0.25yr, awaiting borders abroad)" in the UI of the Chronicles of movements and settlements panel as well as with the HUD during replay. You must reformat all the strings to match the examples in 5. 
+7. ![broken borders](image-8.png). Borders appear very weird during replay. There are sometimes lines that appear within a country that is composed of future countries. This should not happen. Countries must be one uniform colors and there should be no border visible within a country. 
+8. When end of settlement event coincides with a change of coutry event, they must be merged as one event. Example: "Winter 1930: France → Germany". 
+9. The animation during replay must be in sync with HUD display. 
+10. Some countries have names with "/". Example: "Russian Empire / USSR / Russia". This is not ok. The name displayed must always match the name of the country at that time. Example: "USSR" in 1949. "Russia" in 2015. The way to handle these countries is to use the same color for Russia and USSR. It is nontheless a change of coutry. Someone settling in Moscow through the fall of the soviet will have the event "Winter 1991: USSR → Russia".
+11. Entering within the radius of a city without changing operation mode (wander, sail, settle) should not be recorded as an event and should not appear in the chronicles of movements and should not be shown during replay as hud.
 ## 2026 Dec 08 19:31 - Better Colors
 1. Assign each country to one color, fix it in the code. This must be consistent from one game to another where the same country uses always the same color. Diversify colors by varying saturation so no two countries that exist at the same time are the same color. 
 2. ![broken colors](image-5.png). Some countries look very bad at max zoom. The coastline and the country color should match, so I don't see the empty land underneath. This needs serious improvement. The smooth approximate shape is fine but needs to match. 

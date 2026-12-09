@@ -12,6 +12,10 @@ import {
   Square,
   Trophy,
 } from "lucide-react";
+import { normalizeChronicleEntries } from "@/lib/chronicleFormat";
+import { getCountryColor } from "@/lib/countryColors";
+import { getKingdomDisplayName } from "@/lib/countryEras";
+import { tickToDateInfo } from "@/lib/geography";
 import { WorldMetaData } from "@/lib/solver";
 import {
   ChronicleEntry,
@@ -26,6 +30,8 @@ interface RevealOverlayProps {
   playerId: string;
   roundSpec: RoundSpec;
   isCinematicPlaying: boolean;
+  displayedTick: number;
+  currentKingdomId: string;
   replayingPathId: string | null;
   replayingPathLabel: string;
   selectedPathId: string | null;
@@ -45,6 +51,8 @@ export default function RevealOverlay({
   playerId,
   roundSpec,
   isCinematicPlaying,
+  displayedTick,
+  currentKingdomId,
   replayingPathId,
   replayingPathLabel,
   selectedPathId,
@@ -162,8 +170,16 @@ export default function RevealOverlay({
     );
   }
 
-  /* Sleek non-blocking header bar while replaying any route (chronicle events float directly on the globe!) */
+  /* Sleek non-blocking header bar while replaying any route (synced live with replay date & realm!) */
   if (isCinematicPlaying) {
+    const replayDate = tickToDateInfo(displayedTick);
+    const replayRealmName = currentKingdomId
+      ? getKingdomDisplayName(
+          currentKingdomId,
+          displayedTick,
+          meta.kingdoms[currentKingdomId]?.name
+        )
+      : "";
     return (
       <div className="pointer-events-none fixed inset-x-0 top-4 z-30 flex justify-center px-4">
         <div className="pointer-events-auto atlas-paper px-4 py-2 flex items-center gap-4 shadow-md">
@@ -174,6 +190,26 @@ export default function RevealOverlay({
             <div className="font-serif-atlas text-sm font-bold text-[#23170e]">
               {replayingPathLabel} ({startCity?.name} → {destCity?.name})
             </div>
+          </div>
+          <div className="h-7 w-px bg-[#856b49]/50" />
+          <div className="flex items-center gap-2 text-xs">
+            <span className="font-mono font-bold text-[#23170e] bg-[#e6d6b0] border border-[#856b49] px-2 py-0.5">
+              {replayDate.seasonName} {replayDate.year}
+            </span>
+            {replayRealmName && (
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#23170e]">
+                <span
+                  className="w-2.5 h-2.5 border border-[#23170e] shrink-0"
+                  style={{
+                    backgroundColor: getCountryColor(
+                      currentKingdomId,
+                      meta.kingdoms[currentKingdomId]?.color
+                    ),
+                  }}
+                />
+                <span>{replayRealmName}</span>
+              </span>
+            )}
           </div>
           <button
             onClick={onSkipCinematic}
@@ -208,26 +244,29 @@ export default function RevealOverlay({
     ? inspectedPlayerSub.totalPoints
     : roundSpec.bestPath.totalPoints;
 
-  const rawChronicle: ChronicleEntry[] = inspectedPlayerSub
-    ? inspectedPlayerSub.chronicle && inspectedPlayerSub.chronicle.length > 0
-      ? inspectedPlayerSub.chronicle
-      : inspectedPlayerSub.summarySteps.map((s, i) => {
-          const pt =
-            inspectedPlayerSub.path[
-              Math.min(i, Math.max(0, inspectedPlayerSub.path.length - 1))
-            ];
-          return {
-            text: s,
-            tick: pt?.tick ?? roundSpec.startTick,
-            lat: pt?.lat ?? startCity.lat,
-            lng: pt?.lng ?? startCity.lng,
-            medium: pt?.medium ?? "land",
-            pawnState: pt?.pawnState ?? "stagecoach",
-            kingdomId: pt?.kingdomId ?? "",
-            cityId: pt?.cityId,
-          };
-        })
-    : roundSpec.bestPath.chronicle || [];
+  const rawChronicle: ChronicleEntry[] = normalizeChronicleEntries(
+    inspectedPlayerSub
+      ? inspectedPlayerSub.chronicle && inspectedPlayerSub.chronicle.length > 0
+        ? inspectedPlayerSub.chronicle
+        : inspectedPlayerSub.summarySteps.map((s, i) => {
+            const pt =
+              inspectedPlayerSub.path[
+                Math.min(i, Math.max(0, inspectedPlayerSub.path.length - 1))
+              ];
+            return {
+              text: s,
+              tick: pt?.tick ?? roundSpec.startTick,
+              lat: pt?.lat ?? startCity.lat,
+              lng: pt?.lng ?? startCity.lng,
+              medium: pt?.medium ?? "land",
+              pawnState: pt?.pawnState ?? "stagecoach",
+              kingdomId: pt?.kingdomId ?? "",
+              cityId: pt?.cityId,
+            };
+          })
+      : roundSpec.bestPath.chronicle || [],
+    meta
+  );
 
   return (
     <>

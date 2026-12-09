@@ -31,6 +31,7 @@ export function getServerSolver(): {
 
   if (
     globalThis.__peregrinuSolver &&
+    globalThis.__peregrinuSolver instanceof SpaceTimeSolver &&
     globalThis.__peregrinuWorldMeta &&
     globalThis.__peregrinuDataSig === sig
   ) {

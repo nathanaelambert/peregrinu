@@ -19,15 +19,18 @@ export interface LoadedClientWorld {
 
 let cachedPromise: Promise<LoadedClientWorld | null> | null = null;
 
-export function loadClientWorld(): Promise<LoadedClientWorld> {
-  if (cachedPromise) return cachedPromise as Promise<LoadedClientWorld>;
+export function loadClientWorld(forceReload = false): Promise<LoadedClientWorld> {
+  if (!forceReload && cachedPromise) {
+    return cachedPromise as Promise<LoadedClientWorld>;
+  }
 
+  const opts: RequestInit = { cache: "no-store" };
   cachedPromise = (async () => {
     const [bordersRes, landRes, metaRes, navRes] = await Promise.all([
-      fetch("/data/borders.json"),
-      fetch("/data/land-physical.json"),
-      fetch("/data/world-meta.json"),
-      fetch("/data/terrain-nav.json"),
+      fetch("/data/borders.json", opts),
+      fetch("/data/land-physical.json", opts),
+      fetch("/data/world-meta.json", opts),
+      fetch("/data/terrain-nav.json", opts),
     ]);
 
     if (!bordersRes.ok || !landRes.ok || !metaRes.ok || !navRes.ok) {

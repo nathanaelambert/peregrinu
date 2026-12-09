@@ -1,3 +1,4 @@
+import { getKingdomDisplayName } from "./countryEras";
 import {
   cityStateAtTick,
   haversineKm,
@@ -810,8 +811,12 @@ export class SpaceTimeSolver {
 
     const firstCity = cities[chain[0].cityId];
     const firstK = cityStateAtTick(firstCity, startTick).k;
-    const firstKName = this.meta.kingdoms[firstK]?.name || firstK;
-    const startText = `${tickToDateInfo(startTick).label}: Depart ${firstCity.name} (${firstKName})`;
+    const firstKName = getKingdomDisplayName(
+      firstK,
+      startTick,
+      this.meta.kingdoms[firstK]?.name
+    );
+    const startText = `${firstCity.name}, ${firstKName}`;
     path.push({
       lat: firstCity.lat,
       lng: firstCity.lng,
@@ -820,10 +825,11 @@ export class SpaceTimeSolver {
       pawnState: "stagecoach",
       kingdomId: firstK,
       cityId: firstCity.id,
-      event: `Depart ${firstCity.name} (${firstKName})`,
+      event: startText,
     });
     summarySteps.push(startText);
     chronicle.push({
+      kind: "arrival",
       text: startText,
       tick: startTick,
       lat: firstCity.lat,
@@ -851,17 +857,22 @@ export class SpaceTimeSolver {
         const wCity = cities[step.cityId];
         const kBefore = cityStateAtTick(wCity, prev.tick).k;
         const kAfter = cityStateAtTick(wCity, finalWait.tick).k;
-        const kbName = this.meta.kingdoms[kBefore]?.name || kBefore;
-        const kaName = this.meta.kingdoms[kAfter]?.name || kAfter;
-        const yrs = ((finalWait.tick - prev.tick) * 0.25)
-          .toFixed(2)
-          .replace(/\.00$/, "");
-
-        const note =
-          kBefore !== kAfter
-            ? `Settled in ${wCity.name} (${yrs} yr): ${kbName} -> ${kaName}`
-            : `Settled in ${wCity.name} (${yrs} yr, awaiting borders abroad)`;
-        const fullText = `${tickToDateInfo(finalWait.tick).label}: ${note}`;
+        const kbName = getKingdomDisplayName(
+          kBefore,
+          prev.tick,
+          this.meta.kingdoms[kBefore]?.name
+        );
+        const kaName = getKingdomDisplayName(
+          kAfter,
+          finalWait.tick,
+          this.meta.kingdoms[kAfter]?.name
+        );
+        const endDate = tickToDateInfo(finalWait.tick);
+        const settleEndText = `${endDate.seasonName} ${endDate.year}`;
+        const countryChanged = kbName !== kaName;
+        const mergedText = countryChanged
+          ? `${settleEndText}: ${kbName} → ${kaName}`
+          : settleEndText;
 
         path.push({
           lat: wCity.lat,
@@ -871,11 +882,12 @@ export class SpaceTimeSolver {
           pawnState: "house",
           kingdomId: kAfter,
           cityId: wCity.id,
-          event: note,
+          event: mergedText,
         });
-        summarySteps.push(fullText);
+        summarySteps.push(mergedText);
         chronicle.push({
-          text: fullText,
+          kind: countryChanged ? "country_switch" : "settlement_end",
+          text: mergedText,
           tick: finalWait.tick,
           lat: wCity.lat,
           lng: wCity.lng,
@@ -915,6 +927,12 @@ export class SpaceTimeSolver {
         landKm += smoothLand.totalKm;
         exactTotalPts += smoothLand.totalPts;
 
+        const destLandKName = getKingdomDisplayName(
+          kId,
+          step.tick,
+          this.meta.kingdoms[kId]?.name
+        );
+        const arrivalText = `${destLandCity.name}, ${destLandKName}`;
         for (let c = 1; c < smoothLand.coords.length; c++) {
           const [lat, lng] = smoothLand.coords[c];
           const isLast = c === smoothLand.coords.length - 1;
@@ -926,23 +944,14 @@ export class SpaceTimeSolver {
             pawnState: "stagecoach",
             kingdomId: kId,
             cityId: isLast ? destLandCity.id : undefined,
-            event: isLast
-              ? `Stagecoach ${Math.round(smoothLand.totalKm)} km to ${destLandCity.name}`
-              : undefined,
+            event: isLast ? arrivalText : undefined,
           });
         }
 
-        const viaNote =
-          wpCities.length > 2
-            ? ` (via ${wpCities
-                .slice(1, -1)
-                .map((x) => x.name)
-                .join(", ")})`
-            : "";
-        const fullText = `${tickToDateInfo(step.tick).label}: Travel ${Math.round(smoothLand.totalKm)} km overland to ${destLandCity.name}${viaNote}`;
-        summarySteps.push(fullText);
+        summarySteps.push(arrivalText);
         chronicle.push({
-          text: fullText,
+          kind: "arrival",
+          text: arrivalText,
           tick: step.tick,
           lat: destLandCity.lat,
           lng: destLandCity.lng,
@@ -956,7 +965,11 @@ export class SpaceTimeSolver {
         const uCity = cities[prev.cityId];
         const vCity = cities[step.cityId];
         const kId = cityStateAtTick(vCity, step.tick).k;
-        const kName = this.meta.kingdoms[kId]?.name || kId;
+        const kName = getKingdomDisplayName(
+          kId,
+          step.tick,
+          this.meta.kingdoms[kId]?.name
+        );
 
         const route = this.seaRouter.computeRoute(
           uCity,
@@ -1000,9 +1013,7 @@ export class SpaceTimeSolver {
               pawnState: "boat",
               kingdomId: kId,
               cityId: finishesAtHarbor ? vCity.id : undefined,
-              event: finishesAtHarbor
-                ? `Landfall at ${vCity.name} (${kName})`
-                : undefined,
+              event: finishesAtHarbor ? `${vCity.name}, ${kName}` : undefined,
             });
           }
 
@@ -1016,7 +1027,7 @@ export class SpaceTimeSolver {
               pawnState: "stagecoach",
               kingdomId: kId,
               cityId: vCity.id,
-              event: `Landfall at ${vCity.name} (${kName})`,
+              event: `${vCity.name}, ${kName}`,
             });
           }
         } else {
@@ -1031,10 +1042,11 @@ export class SpaceTimeSolver {
           });
         }
 
-        const fullText = `${tickToDateInfo(step.tick).label}: Sail ${Math.round(legKm)} km from ${uCity.name} to ${vCity.name} (${kName})`;
-        summarySteps.push(fullText);
+        const seaArrivalText = `${vCity.name}, ${kName}`;
+        summarySteps.push(seaArrivalText);
         chronicle.push({
-          text: fullText,
+          kind: "arrival",
+          text: seaArrivalText,
           tick: step.tick,
           lat: vCity.lat,
           lng: vCity.lng,
@@ -1164,10 +1176,13 @@ export class SpaceTimeSolver {
                 cityId: c2.id,
               },
             ],
-            summarySteps: [`Navigate from ${c1.name} to ${c2.name}`],
+            summarySteps: [
+              `${c1.name}, ${getKingdomDisplayName(cityStateAtTick(c1, fbTick).k, fbTick, this.meta.kingdoms[cityStateAtTick(c1, fbTick).k]?.name)}`,
+            ],
             chronicle: [
               {
-                text: `${tickToDateInfo(fbTick).label}: Depart ${c1.name}`,
+                kind: "arrival",
+                text: `${c1.name}, ${getKingdomDisplayName(cityStateAtTick(c1, fbTick).k, fbTick, this.meta.kingdoms[cityStateAtTick(c1, fbTick).k]?.name)}`,
                 tick: fbTick,
                 lat: c1.lat,
                 lng: c1.lng,

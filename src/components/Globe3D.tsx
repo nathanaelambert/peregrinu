@@ -8,6 +8,7 @@ import polygonClipping, {
 } from "polygon-clipping";
 import * as THREE from "three";
 import { getCountryColor } from "@/lib/countryColors";
+import { getKingdomDisplayName } from "@/lib/countryEras";
 import {
   cityStateAtTick,
   haversineKm,
@@ -109,6 +110,7 @@ interface Globe3DProps {
   liveTrail: CompactPathPoint[];
   revealPaths: RenderedPathLine[];
   isReplayPlaying?: boolean;
+  replayRunSeq?: number;
   floatingEvents?: FloatingGlobeEvent[];
   selectedPathId: string | null;
 
@@ -360,6 +362,7 @@ export default function Globe3D({
   liveTrail,
   revealPaths,
   isReplayPlaying = false,
+  replayRunSeq = 0,
   floatingEvents = [],
   selectedPathId,
   followPawn,
@@ -416,6 +419,7 @@ export default function Globe3D({
     liveTrail,
     revealPaths,
     isReplayPlaying,
+    replayRunSeq,
     floatingEvents,
     selectedPathId,
     followPawn,
@@ -452,6 +456,7 @@ export default function Globe3D({
     liveTrail,
     revealPaths,
     isReplayPlaying,
+    replayRunSeq,
     floatingEvents,
     selectedPathId,
     followPawn,
@@ -621,7 +626,8 @@ export default function Globe3D({
     scene.add(cityRadiusGroup);
 
     // LAYER 7 (R = 1.0000): 3D Stamped Land Dots & V-Shaped Sea Wake (UNDERNEATH 3D ship/coach at renderOrder 11!)
-    const MAX_TRAIL_VERTS = 24000;
+    const MAX_TRAIL_VERTS = 65536;
+    const MAX_STAMPED_POINTS = 1000;
     const trailPosBuf = new Float32Array(MAX_TRAIL_VERTS * 3);
     const trailColBuf = new Float32Array(MAX_TRAIL_VERTS * 4);
     const trailPosAttr = new THREE.BufferAttribute(trailPosBuf, 3);
@@ -870,7 +876,11 @@ export default function Globe3D({
           }
 
           const kId = cityStateAtTick(hitCity, pr.currentTick).k;
-          const kName = pr.meta.kingdoms[kId]?.name || kId;
+          const kName = getKingdomDisplayName(
+            kId,
+            pr.currentTick,
+            pr.meta.kingdoms[kId]?.name
+          );
           const insideNote =
             pr.showPawn3D && hitCity.id === pr.currentCityId
               ? " · Traveler in city"
@@ -920,8 +930,11 @@ export default function Globe3D({
             }
             if (!anyVis) continue;
 
-            const kName =
-              pr.meta.kingdoms[s.kingdomId]?.name || s.territoryName;
+            const kName = getKingdomDisplayName(
+              s.kingdomId,
+              pr.currentTick,
+              pr.meta.kingdoms[s.kingdomId]?.name || s.territoryName
+            );
             return {
               kind: "country",
               kingdomId: s.kingdomId,
@@ -1280,17 +1293,19 @@ export default function Globe3D({
         headLng
       );
 
-      if (segKm > 1500) {
+      const isReplayMode = trailKey.startsWith("replay:");
+      if (!isReplayMode && segKm > 1500) {
+        // Live gameplay teleport / round reset
         stampedTrailPoints.length = 0;
         lastStampedPos = { lat: headLat, lng: headLng };
         currentTrailLegId++;
       } else {
         const landSpacingKm = Math.max(18, Math.min(55, 14 + altitude * 85));
-        const stampSpacingKm = isSeaNow
-          ? Math.max(7, Math.min(44, 48 * miniScale))
+        const baseSpacingKm = isSeaNow
+          ? Math.max(8, Math.min(48, 48 * miniScale))
           : landSpacingKm;
 
-        if (segKm >= stampSpacingKm) {
+        if (segKm >= baseSpacingKm) {
           const p0 = latLngToVec3(
             lastStampedPos.lat,
             lastStampedPos.lng,
@@ -1298,12 +1313,17 @@ export default function Globe3D({
           );
           const p1 = latLngToVec3(headLat, headLng, MAP_SURFACE_R);
 
-          const numNew = Math.min(24, Math.floor(segKm / stampSpacingKm));
+          // Ensure fast replay speeds never lag behind `headLat/headLng` (always reach the head!)
+          const maxStepsPerFrame = isReplayMode ? 16 : 24;
+          const rawSteps = Math.floor(segKm / baseSpacingKm);
+          const numNew = Math.max(1, Math.min(maxStepsPerFrame, rawSteps));
+          const effSpacingKm =
+            rawSteps > maxStepsPerFrame ? segKm / numNew : baseSpacingKm;
           let lastLat = lastStampedPos.lat;
           let lastLng = lastStampedPos.lng;
 
           for (let k = 1; k <= numNew; k++) {
-            const f = (k * stampSpacingKm) / segKm;
+            const f = Math.min(1, (k * effSpacingKm) / segKm);
             // Slerp-like 3D chord interpolation projected to unit sphere (polar-safe!)
             const ix = p0[0] + (p1[0] - p0[0]) * f;
             const iy = p0[1] + (p1[1] - p0[1]) * f;
@@ -1369,7 +1389,7 @@ export default function Globe3D({
         }
       }
 
-      // Prune points that have completely faded out (>= 10s)
+      // Prune points that have completely faded out (>= 10s) and cap buffer to keep newest points!
       let firstAlive = 0;
       while (
         firstAlive < stampedTrailPoints.length &&
@@ -1380,6 +1400,12 @@ export default function Globe3D({
       }
       if (firstAlive > 0) {
         stampedTrailPoints.splice(0, firstAlive);
+      }
+      if (stampedTrailPoints.length > MAX_STAMPED_POINTS) {
+        stampedTrailPoints.splice(
+          0,
+          stampedTrailPoints.length - MAX_STAMPED_POINTS
+        );
       }
 
       if (stampedTrailPoints.length === 0 && !(isSeaNow && headSpeedRatio > 0.02)) {
@@ -2169,7 +2195,7 @@ export default function Globe3D({
         ) {
           const rp = pr.revealPaths[0];
           updateStampedTrail3D(
-            `replay:${rp.id}`,
+            `replay:${rp.id}:${pr.replayRunSeq ?? 0}`,
             0,
             lp.lat,
             lp.lng,
@@ -2285,8 +2311,11 @@ export default function Globe3D({
                 if (scr.visible) {
                   bestPerKingdom.set(s.kingdomId, {
                     kingdomId: s.kingdomId,
-                    name:
-                      pr.meta.kingdoms[s.kingdomId]?.name || s.territoryName,
+                    name: getKingdomDisplayName(
+                      s.kingdomId,
+                      pr.currentTick,
+                      pr.meta.kingdoms[s.kingdomId]?.name || s.territoryName
+                    ),
                     x: scr.x,
                     y: scr.y,
                     areaDeg2: pArea,

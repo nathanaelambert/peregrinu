@@ -39,7 +39,9 @@ import LobbyOverlay from "./LobbyOverlay";
 import MobileJoystick, { HelmVector } from "./MobileJoystick";
 import RevealOverlay from "./RevealOverlay";
 import TimelineBar from "./TimelineBar";
+import { normalizeChronicleEntries } from "@/lib/chronicleFormat";
 import { getCountryColor } from "@/lib/countryColors";
+import { getKingdomDisplayName } from "@/lib/countryEras";
 import {
   computeCurrentEnclave,
   computeKingdomCameraFrame,
@@ -107,9 +109,16 @@ interface QuickTransitSpec {
   fromLng: number;
   toLat: number;
   toLng: number;
+  prevLat: number;
+  prevLng: number;
+  kmSinceTrailPt: number;
   startMs: number;
   durationMs: number;
   transitPawn: PawnVisualState;
+  medium: TravelMedium;
+  tick: number;
+  kingdomId: string;
+  finalCityId?: number;
   onComplete: () => void;
 }
 
@@ -303,6 +312,7 @@ export default function PeregrinuGame() {
 
   // Universal Route Replay + Floating Globe Chronicle Events
   const [isCinematicPlaying, setIsCinematicPlaying] = useState<boolean>(false);
+  const [replayRunSeq, setReplayRunSeq] = useState<number>(0);
   const [replayingPathId, setReplayingPathId] = useState<string | null>("best");
   const [replayingPathLabel, setReplayingPathLabel] = useState<string>(
     "Optimal Historical Route"
@@ -524,10 +534,29 @@ export default function PeregrinuGame() {
     initializedRoundKeyRef.current = rKey;
 
     const startCity = world.meta.cities[currentRoundSpec.startCityId];
-    const startSt = cityStateAtTick(startCity, currentRoundSpec.startTick);
-    const kName = world.meta.kingdoms[startSt.k]?.name || startSt.k;
+    // Safety guard: if server world-meta.json was regenerated while this browser tab was open,
+    // reload client world datasets immediately so client & server city IDs never disagree!
+    const bp0 = currentRoundSpec.bestPath?.path?.[0];
+    if (
+      startCity &&
+      bp0 &&
+      haversineKm(startCity.lat, startCity.lng, bp0.lat, bp0.lng) > 250
+    ) {
+      initializedRoundKeyRef.current = "";
+      loadClientWorld(true)
+        .then((fresh) => setWorld(fresh))
+        .catch(() => {});
+      return;
+    }
 
-    const startText = `${tickToDateInfo(currentRoundSpec.startTick).label}: Depart ${startCity.name} (${kName})`;
+    const startSt = cityStateAtTick(startCity, currentRoundSpec.startTick);
+    const kName = getKingdomDisplayName(
+      startSt.k,
+      currentRoundSpec.startTick,
+      world.meta.kingdoms[startSt.k]?.name
+    );
+
+    const startText = `${startCity.name}, ${kName}`;
     const initPt: CompactPathPoint = {
       lat: startCity.lat,
       lng: startCity.lng,
@@ -536,9 +565,10 @@ export default function PeregrinuGame() {
       pawnState: "stagecoach",
       kingdomId: startSt.k,
       cityId: startCity.id,
-      event: `Depart ${startCity.name} (${kName})`,
+      event: startText,
     };
     const initChr: ChronicleEntry = {
+      kind: "arrival",
       text: startText,
       tick: currentRoundSpec.startTick,
       lat: startCity.lat,
@@ -697,7 +727,19 @@ export default function PeregrinuGame() {
       );
       if (validPts.length === 0) return;
 
-      replayDataRef.current = { pts: validPts, chronicle: rawChr };
+      const normalizedChr = normalizeChronicleEntries(rawChr, world?.meta);
+      replayDataRef.current = { pts: validPts, chronicle: normalizedChr };
+      const firstPt = validPts[0];
+      livePawnRef.current = {
+        ...livePawnRef.current,
+        lat: firstPt.lat,
+        lng: firstPt.lng,
+        pawnState: firstPt.pawnState || (firstPt.medium === "sea" ? "boat" : "stagecoach"),
+        speedRatio: 0,
+      };
+      setJourneyTick(firstPt.tick);
+      if (firstPt.kingdomId) setKingdomId(firstPt.kingdomId);
+      setMedium(firstPt.medium);
       setSelection({ kind: "none" });
       setScoutTick(null);
       setActiveChronicleIdx(null);
@@ -705,9 +747,10 @@ export default function PeregrinuGame() {
       setReplayingPathLabel(label);
       setReplayingPathColor(color);
       setSelectedPathId(targetPathId);
-      setCinematicTrail([validPts[0]]);
+      setCinematicTrail([firstPt]);
       setFloatingEvents([]);
-      frameCamera(validPts[0].lat, validPts[0].lng, 1.5, true);
+      frameCamera(firstPt.lat, firstPt.lng, 1.5, true);
+      setReplayRunSeq((seq) => seq + 1);
       setIsCinematicPlaying(true);
     },
     [room, currentRoundSpec, playerId, frameCamera]
@@ -776,15 +819,15 @@ export default function PeregrinuGame() {
       const dKm = haversineKm(a.lat, a.lng, b.lat, b.lng);
       const dTicks = Math.abs(b.tick - a.tick);
       const w =
-        dTicks > 0 && dKm < 20
+        dTicks > 0 && dKm < 25
           ? Math.min(2.6, 1.0 + dTicks * 0.06)
-          : Math.max(0.06, Math.min(1.5, dKm / 620));
+          : Math.max(0.05, Math.min(1.5, dKm / 620));
       segWeights.push(w);
       totalWeight += w;
       cumWeights.push(totalWeight);
     }
     if (totalWeight <= 0) totalWeight = 1;
-    const durationMs = Math.min(12500, Math.max(4800, totalWeight * 980));
+    const durationMs = Math.min(16500, Math.max(5000, totalWeight * 1020));
 
     // Map each chronicle entry to its position along `pts` and group into city pause stops
     // so the camera and pawn pause at each city transition for easy reading.
@@ -793,12 +836,22 @@ export default function PeregrinuGame() {
       ptIdx: number;
       lat: number;
       lng: number;
+      tick: number;
+      kingdomId: string;
       events: { text: string; fired: boolean }[];
       pauseDurationMs: number;
       completed: boolean;
     }
 
     const pauseStops: ReplayPauseStop[] = [];
+    const passThroughEvents: {
+      triggerW: number;
+      lat: number;
+      lng: number;
+      text: string;
+      fired: boolean;
+    }[] = [];
+
     let lastMatchedPtIdx = 0;
     for (let cIdx = 0; cIdx < chrList.length; cIdx++) {
       const ce = chrList[cIdx];
@@ -806,30 +859,56 @@ export default function PeregrinuGame() {
       let bestScore = Infinity;
       for (let pIdx = lastMatchedPtIdx; pIdx < pts.length; pIdx++) {
         const p = pts[pIdx];
-        const tickDiff = Math.abs(p.tick - ce.tick) * 45;
+        const tickDiff = Math.abs(p.tick - ce.tick) * 80;
         const distKm = haversineKm(p.lat, p.lng, ce.lat, ce.lng);
-        const sc = tickDiff + distKm;
+        const cityBonus =
+          ce.cityId !== undefined && p.cityId === ce.cityId ? -30 : 0;
+        const sc = tickDiff + distKm + cityBonus;
         if (sc < bestScore) {
           bestScore = sc;
           bestPtIdx = pIdx;
         }
-        if (sc < 12) break;
+        if (tickDiff === 0 && distKm < 12) break;
       }
       lastMatchedPtIdx = bestPtIdx;
       const trigW = cumWeights[bestPtIdx] ?? 0;
       const matchedPt = pts[bestPtIdx] || pts[0];
 
+      // ONLY pause the replay camera on significant settlement / border-change stops!
+      // Non-settlement pass-through cities (e.g. wandering Hamburg -> Brussels -> sailing to Limbe)
+      // float their label cleanly as the traveler passes through without stopping the replay.
+      const isSignificantStop =
+        ce.kind === "settlement_end" ||
+        ce.kind === "country_switch" ||
+        (!ce.kind &&
+          (ce.pawnState === "house" ||
+            ce.text.includes("→") ||
+            ce.text.includes("->") ||
+            ce.text.toLowerCase().includes("settled")));
+
+      if (!isSignificantStop) {
+        passThroughEvents.push({
+          triggerW: trigW,
+          lat: matchedPt.lat,
+          lng: matchedPt.lng,
+          text: ce.text,
+          fired: false,
+        });
+        continue;
+      }
+
       const prevStop = pauseStops[pauseStops.length - 1];
+      // ONLY merge settlement events at the SAME location (< 35 km) AND SAME tick (<= 1 season)
+      // so distinct cities or pre/post-settle years never collapse onto one frozen spot!
       if (
         prevStop &&
-        (Math.abs(bestPtIdx - prevStop.ptIdx) <= 1 ||
-          (Math.abs(trigW - prevStop.triggerW) < 0.08 &&
-            haversineKm(
-              matchedPt.lat,
-              matchedPt.lng,
-              prevStop.lat,
-              prevStop.lng
-            ) < 45))
+        Math.abs(ce.tick - prevStop.tick) <= 1 &&
+        haversineKm(
+          matchedPt.lat,
+          matchedPt.lng,
+          prevStop.lat,
+          prevStop.lng
+        ) < 35
       ) {
         prevStop.events.push({ text: ce.text, fired: false });
         prevStop.pauseDurationMs =
@@ -840,6 +919,8 @@ export default function PeregrinuGame() {
           ptIdx: bestPtIdx,
           lat: matchedPt.lat,
           lng: matchedPt.lng,
+          tick: ce.tick,
+          kingdomId: ce.kingdomId || matchedPt.kingdomId,
           events: [{ text: ce.text, fired: false }],
           pauseDurationMs: 2200,
           completed: false,
@@ -849,6 +930,28 @@ export default function PeregrinuGame() {
 
     let activeStop: ReplayPauseStop | null = null;
     let pauseElapsedMs = 0;
+    let lastSyncedTick = -1;
+    let lastSyncedKingdom = "";
+    let lastSyncedMedium: TravelMedium | null = null;
+
+    const syncReplayHud = (
+      nextTick: number,
+      nextKingdom: string,
+      nextMedium: TravelMedium
+    ) => {
+      if (nextTick !== lastSyncedTick) {
+        lastSyncedTick = nextTick;
+        setJourneyTick(nextTick);
+      }
+      if (nextKingdom && nextKingdom !== lastSyncedKingdom) {
+        lastSyncedKingdom = nextKingdom;
+        setKingdomId(nextKingdom);
+      }
+      if (nextMedium !== lastSyncedMedium) {
+        lastSyncedMedium = nextMedium;
+        setMedium(nextMedium);
+      }
+    };
 
     const stepAnim = (now: number) => {
       if (cancelled) return;
@@ -858,7 +961,13 @@ export default function PeregrinuGame() {
 
       if (activeStop) {
         pauseElapsedMs += dtMs;
-        // Stagger multiple chronicle transitions at the same city stop cleanly
+        // Hold pawn and HUD strictly synchronized with this settlement stop while paused
+        livePawnRef.current.lat = activeStop.lat;
+        livePawnRef.current.lng = activeStop.lng;
+        livePawnRef.current.speedRatio = 0;
+        syncReplayHud(activeStop.tick, activeStop.kingdomId, "land");
+
+        // Stagger multiple chronicle transitions at the same stop cleanly
         for (let eIdx = 0; eIdx < activeStop.events.length; eIdx++) {
           const ev = activeStop.events[eIdx];
           if (!ev.fired && pauseElapsedMs >= eIdx * 950) {
@@ -866,7 +975,6 @@ export default function PeregrinuGame() {
             spawnFloatingAt(ev.text, activeStop.lat, activeStop.lng);
           }
         }
-        livePawnRef.current.speedRatio = 0;
 
         if (pauseElapsedMs >= activeStop.pauseDurationMs) {
           activeStop.completed = true;
@@ -922,8 +1030,8 @@ export default function PeregrinuGame() {
       if (curLng < -180) curLng += 360;
 
       const curTick = Math.round(p0.tick + (p1.tick - p0.tick) * segFrac);
-      const isSettlingSeg =
-        p1.tick > p0.tick && Math.hypot(dLng, p1.lat - p0.lat) < 0.25;
+      const segDistKm = haversineKm(p0.lat, p0.lng, p1.lat, p1.lng);
+      const isSettlingSeg = p1.tick > p0.tick && segDistKm < 25;
       const isOnLandNow =
         world && p1.medium === "sea"
           ? isPointOnPhysicalLand(curLng, curLat, curTick, world.lands)
@@ -937,38 +1045,37 @@ export default function PeregrinuGame() {
           : "stagecoach";
 
       const brg =
-        Math.hypot(dLng, p1.lat - p0.lat) > 0.015
+        segDistKm > 1.5
           ? initialBearingRad(p0.lat, p0.lng, p1.lat, p1.lng)
           : livePawnRef.current.bearingRad;
 
       livePawnRef.current = {
         ...livePawnRef.current,
-        lat: curLat,
-        lng: curLng,
+        lat: activeStop ? activeStop.lat : curLat,
+        lng: activeStop ? activeStop.lng : curLng,
         bearingRad: brg,
         pawnState: curPawnState,
         speedRatio: isSettlingSeg || activeStop ? 0 : 1,
       };
 
-      setJourneyTick(curTick);
-      setKingdomId(segFrac > 0.5 ? p1.kingdomId : p0.kingdomId);
-      setMedium(effectiveMedium);
-      setCinematicTrail([
-        ...pts.slice(0, segIdx + 1),
-        {
-          lat: curLat,
-          lng: curLng,
-          tick: curTick,
-          medium: effectiveMedium,
-          pawnState: curPawnState,
-          kingdomId: p1.kingdomId,
-        },
-      ]);
+      // Sync React HUD state ONLY on actual tick/kingdom/medium changes (eliminates 60fps HUD lag!)
+      const hudTick = activeStop ? activeStop.tick : curTick;
+      const hudKingdom =
+        activeStop?.kingdomId || (segFrac > 0.5 ? p1.kingdomId : p0.kingdomId);
+      syncReplayHud(hudTick, hudKingdom, effectiveMedium);
 
-      // Fire the first event immediately upon entering a city pause stop
+      // Float non-blocking pass-through arrival labels without stopping the camera/pawn
+      for (const pev of passThroughEvents) {
+        if (!pev.fired && targetW + 1e-4 >= pev.triggerW) {
+          pev.fired = true;
+          spawnFloatingAt(pev.text, pev.lat, pev.lng);
+        }
+      }
+
+      // Fire the first event immediately upon entering a significant settlement stop
       if (activeStop && activeStop.events[0] && !activeStop.events[0].fired) {
         activeStop.events[0].fired = true;
-        spawnFloatingAt(activeStop.events[0].text, curLat, curLng);
+        spawnFloatingAt(activeStop.events[0].text, activeStop.lat, activeStop.lng);
       }
 
       if (tNorm < 1 || activeStop !== null) {
@@ -990,7 +1097,7 @@ export default function PeregrinuGame() {
       cancelAnimationFrame(raf);
       if (finishTimer) clearTimeout(finishTimer);
     };
-  }, [isCinematicPlaying]);
+  }, [isCinematicPlaying, replayRunSeq, world]);
 
   // Undo & Reset (Efficient mode)
   const pushUndoSnapshot = useCallback(() => {
@@ -1094,8 +1201,12 @@ export default function PeregrinuGame() {
     quickTransitRef.current = null;
     const startCity = world.meta.cities[currentRoundSpec.startCityId];
     const startSt = cityStateAtTick(startCity, currentRoundSpec.startTick);
-    const kName = world.meta.kingdoms[startSt.k]?.name || startSt.k;
-    const startText = `${tickToDateInfo(currentRoundSpec.startTick).label}: Depart ${startCity.name} (${kName})`;
+    const kName = getKingdomDisplayName(
+      startSt.k,
+      currentRoundSpec.startTick,
+      world.meta.kingdoms[startSt.k]?.name
+    );
+    const startText = `${startCity.name}, ${kName}`;
     const initPt: CompactPathPoint = {
       lat: startCity.lat,
       lng: startCity.lng,
@@ -1104,8 +1215,10 @@ export default function PeregrinuGame() {
       pawnState: "stagecoach",
       kingdomId: startSt.k,
       cityId: startCity.id,
+      event: startText,
     };
     const initChr: ChronicleEntry = {
+      kind: "arrival",
       text: startText,
       tick: currentRoundSpec.startTick,
       lat: startCity.lat,
@@ -1225,13 +1338,60 @@ export default function PeregrinuGame() {
   // =========================================================================
   // RADIAL ACTIONS WITH RAPID DOCKING TO EXACT CITY COORDINATES BEFORE MODEL SWITCH!
   // =========================================================================
+  /**
+   * Records a concise city arrival ("City, Country") ONLY when the player
+   * actually switches operation mode at a city (wander/sail/settle) or reaches
+   * the final destination — never when merely passing within a city's radius.
+   */
+  const recordCityArrivalEvent = useCallback(
+    (
+      city: HistoricalCity,
+      atTick: number,
+      kId: string,
+      atMedium: TravelMedium,
+      atPawn: PawnVisualState
+    ) => {
+      if (!world) return;
+      const ph = physicsRef.current;
+      const lastChr = ph.chronicle[ph.chronicle.length - 1];
+      if (
+        lastChr &&
+        lastChr.kind === "arrival" &&
+        lastChr.cityId === city.id &&
+        lastChr.tick === atTick
+      ) {
+        return;
+      }
+      const kName = getKingdomDisplayName(
+        kId,
+        atTick,
+        world.meta.kingdoms[kId]?.name
+      );
+      const text = `${city.name}, ${kName}`;
+      ph.summarySteps.push(text);
+      ph.chronicle.push({
+        kind: "arrival",
+        text,
+        tick: atTick,
+        lat: city.lat,
+        lng: city.lng,
+        medium: atMedium,
+        pawnState: atPawn,
+        kingdomId: kId,
+        cityId: city.id,
+      });
+    },
+    [world]
+  );
+
   const handleEnterWanderMode = useCallback(() => {
     if (!world || !room || room.status !== "playing" || lockedIn) return;
     const ph = physicsRef.current;
     const city =
       ph.currentCityId !== null ? world.meta.cities[ph.currentCityId] : null;
+    const wasSea = medium === "sea";
 
-    if (medium === "sea" && !city) {
+    if (wasSea && !city) {
       showToast("Sail within a port city's harbor zone before wandering overland.");
       return;
     }
@@ -1250,6 +1410,11 @@ export default function PeregrinuGame() {
       );
       const targetLat = validPt ? validPt.lat : rawLat;
       const targetLng = validPt ? validPt.lng : rawLng;
+
+      // Record city arrival ONLY when switching operation mode (sea -> wander) at `city`
+      if (wasSea && city) {
+        recordCityArrivalEvent(city, journeyTick, kingdomId, "land", "stagecoach");
+      }
 
       ph.lat = targetLat;
       ph.lng = targetLng;
@@ -1274,7 +1439,7 @@ export default function PeregrinuGame() {
       frameCamera(enc.centerLat, enc.centerLng, enc.cameraDist, true);
     };
 
-    // If currently in the sea inside `city`'s radius, disembark smoothly onto authorized land at `city`!
+    // If currently in the sea inside `city`'s radius, glide smoothly onto authorized land at `city` (accounting distance & trail)!
     if (
       medium === "sea" &&
       city &&
@@ -1288,24 +1453,23 @@ export default function PeregrinuGame() {
           journeyTick,
           world.slices
         ) || { lat: city.lat, lng: city.lng };
+      const distKm = haversineKm(ph.lat, ph.lng, landTarget.lat, landTarget.lng);
       quickTransitRef.current = {
         fromLat: ph.lat,
         fromLng: ph.lng,
         toLat: landTarget.lat,
         toLng: landTarget.lng,
+        prevLat: ph.lat,
+        prevLng: ph.lng,
+        kmSinceTrailPt: 0,
         startMs: performance.now(),
-        durationMs: 260,
-        transitPawn: "stagecoach",
+        durationMs: Math.max(360, Math.min(1250, distKm * 6.5)),
+        transitPawn: "boat",
+        medium: "sea",
+        tick: journeyTick,
+        kingdomId,
+        finalCityId: city.id,
         onComplete: () => {
-          ph.trail.push({
-            lat: Number(landTarget.lat.toFixed(4)),
-            lng: Number(landTarget.lng.toFixed(4)),
-            tick: journeyTick,
-            medium: "land",
-            pawnState: "stagecoach",
-            kingdomId,
-            cityId: city.id,
-          });
           finalizeWander(landTarget.lat, landTarget.lng);
         },
       };
@@ -1336,6 +1500,7 @@ export default function PeregrinuGame() {
     journeyTick,
     kingdomId,
     pushUndoSnapshot,
+    recordCityArrivalEvent,
     syncPhysicsToReact,
     frameCamera,
     showToast,
@@ -1346,7 +1511,8 @@ export default function PeregrinuGame() {
     if (!world || !room || room.status !== "playing" || lockedIn) return;
     const city =
       ph.currentCityId !== null ? world.meta.cities[ph.currentCityId] : null;
-    if (medium !== "sea" && (!city || !city.isPort)) {
+    const wasLand = medium === "land";
+    if (wasLand && (!city || !city.isPort)) {
       showToast("You must be at a portuar city to set sail.");
       return;
     }
@@ -1356,6 +1522,10 @@ export default function PeregrinuGame() {
     setSelection({ kind: "player" });
 
     const finalizeSail = (waterLat: number, waterLng: number) => {
+      // Record city arrival ONLY when switching operation mode (land -> sail) at `city`
+      if (wasLand && city) {
+        recordCityArrivalEvent(city, journeyTick, kingdomId, "sea", "boat");
+      }
       ph.lat = waterLat;
       ph.lng = waterLng;
       livePawnRef.current.lat = waterLat;
@@ -1377,28 +1547,27 @@ export default function PeregrinuGame() {
       }
     };
 
-    // If currently on land inside a port city's radius, zip the STAGECOACH rapidly to the port harbor BEFORE turning into a boat!
+    // If currently on land inside a port city's radius, glide the stagecoach smoothly to the port harbor (accounting distance & trail) BEFORE turning into a boat!
     if (medium === "land" && city) {
       const harbor = findNearestHarborWater(city, journeyTick, world);
-      if (haversineKm(ph.lat, ph.lng, city.lat, city.lng) > 1.5) {
+      const distKm = haversineKm(ph.lat, ph.lng, harbor.lat, harbor.lng);
+      if (distKm > 1.5) {
         quickTransitRef.current = {
           fromLat: ph.lat,
           fromLng: ph.lng,
-          toLat: city.lat,
-          toLng: city.lng,
+          toLat: harbor.lat,
+          toLng: harbor.lng,
+          prevLat: ph.lat,
+          prevLng: ph.lng,
+          kmSinceTrailPt: 0,
           startMs: performance.now(),
-          durationMs: 240,
+          durationMs: Math.max(360, Math.min(1250, distKm * 6.5)),
           transitPawn: "stagecoach",
+          medium: "land",
+          tick: journeyTick,
+          kingdomId,
+          finalCityId: city.id,
           onComplete: () => {
-            ph.trail.push({
-              lat: Number(city.lat.toFixed(4)),
-              lng: Number(city.lng.toFixed(4)),
-              tick: journeyTick,
-              medium: "land",
-              pawnState: "stagecoach",
-              kingdomId,
-              cityId: city.id,
-            });
             finalizeSail(harbor.lat, harbor.lng);
           },
         };
@@ -1417,6 +1586,7 @@ export default function PeregrinuGame() {
     journeyTick,
     kingdomId,
     pushUndoSnapshot,
+    recordCityArrivalEvent,
     syncPhysicsToReact,
     frameCamera,
     showToast,
@@ -1454,20 +1624,26 @@ export default function PeregrinuGame() {
       frameCamera(targetLat, targetLng, 1.28, true);
     };
 
-    // If settling from sea inside a port's harbor zone, zip the BOAT rapidly to `city` before turning into a house!
-    if (
-      medium === "sea" &&
-      city &&
-      haversineKm(ph.lat, ph.lng, city.lat, city.lng) > 1.5
-    ) {
+    // Smoothly interpolate boat or coach all the way to `city` before entering Settle mode,
+    // accounting for distance, score, and interpolated trail waypoints (never teleporting)!
+    if (city && haversineKm(ph.lat, ph.lng, city.lat, city.lng) > 1.5) {
+      pushUndoSnapshot();
+      const distKm = haversineKm(ph.lat, ph.lng, city.lat, city.lng);
       quickTransitRef.current = {
         fromLat: ph.lat,
         fromLng: ph.lng,
         toLat: city.lat,
         toLng: city.lng,
+        prevLat: ph.lat,
+        prevLng: ph.lng,
+        kmSinceTrailPt: 0,
         startMs: performance.now(),
-        durationMs: 250,
-        transitPawn: "boat",
+        durationMs: Math.max(380, Math.min(1300, distKm * 6.5)),
+        transitPawn: medium === "sea" ? "boat" : "stagecoach",
+        medium,
+        tick: journeyTick,
+        kingdomId,
+        finalCityId: city.id,
         onComplete: () => {
           finalizeSettlePreview(city.lat, city.lng);
         },
@@ -1482,6 +1658,8 @@ export default function PeregrinuGame() {
     lockedIn,
     medium,
     journeyTick,
+    kingdomId,
+    pushUndoSnapshot,
     syncPhysicsToReact,
     frameCamera,
     showToast,
@@ -1534,18 +1712,32 @@ export default function PeregrinuGame() {
       }
     }
 
-    const oldName = world.meta.kingdoms[kingdomId]?.name || kingdomId;
-    const newName = world.meta.kingdoms[newK]?.name || newK;
+    const oldName = getKingdomDisplayName(
+      kingdomId,
+      journeyTick,
+      world.meta.kingdoms[kingdomId]?.name
+    );
+    const newName = getKingdomDisplayName(
+      newK,
+      nextTick,
+      world.meta.kingdoms[newK]?.name
+    );
     const placeLabel = city ? city.name : "homestead";
 
     ph.totalPoints += addPts;
     const nextYears = yearsElapsed + addYears;
 
-    const eventText =
-      newK !== kingdomId
-        ? `Settled in ${placeLabel} (+${addYears} yr): ${oldName} → ${newName}`
-        : `Settled in ${placeLabel} (+${addYears} yr)`;
-    const fullStep = `${tickToDateInfo(nextTick).label}: ${eventText}`;
+    // Record city arrival before the settlement-end / country-switch event when settling in a city
+    if (city) {
+      recordCityArrivalEvent(city, journeyTick, kingdomId, "land", "stagecoach");
+    }
+
+    const endDate = tickToDateInfo(nextTick);
+    const settleEndText = `${endDate.seasonName} ${endDate.year}`;
+    const countryChanged = oldName !== newName;
+    const mergedText = countryChanged
+      ? `${settleEndText}: ${oldName} → ${newName}`
+      : settleEndText;
 
     ph.trail.push({
       lat: ph.lat,
@@ -1555,11 +1747,12 @@ export default function PeregrinuGame() {
       pawnState: "house",
       kingdomId: newK,
       cityId: city?.id,
-      event: eventText,
+      event: mergedText,
     });
-    ph.summarySteps.push(fullStep);
+    ph.summarySteps.push(mergedText);
     ph.chronicle.push({
-      text: fullStep,
+      kind: countryChanged ? "country_switch" : "settlement_end",
+      text: mergedText,
       tick: nextTick,
       lat: ph.lat,
       lng: ph.lng,
@@ -1579,7 +1772,7 @@ export default function PeregrinuGame() {
     syncPhysicsToReact();
     setPlayerAction({ mode: "menu" });
 
-    if (newK !== kingdomId) {
+    if (countryChanged) {
       showToast(`Borders redrawn! ${placeLabel} is now under ${newName}.`);
     }
   }, [
@@ -1591,6 +1784,7 @@ export default function PeregrinuGame() {
     kingdomId,
     yearsElapsed,
     pushUndoSnapshot,
+    recordCityArrivalEvent,
     syncPhysicsToReact,
     showToast,
   ]);
@@ -1655,6 +1849,7 @@ export default function PeregrinuGame() {
   const rulesRef = useRef({
     world,
     room,
+    destCityId: currentRoundSpec?.destCityId ?? null,
     journeyTick,
     scoutTick,
     medium,
@@ -1667,6 +1862,7 @@ export default function PeregrinuGame() {
   rulesRef.current = {
     world,
     room,
+    destCityId: currentRoundSpec?.destCityId ?? null,
     journeyTick,
     scoutTick,
     medium,
@@ -1694,12 +1890,15 @@ export default function PeregrinuGame() {
       // 1. Handle Rapid Boat/Coach Docking Transit to Exact City Coordinate!
       const qt = quickTransitRef.current;
       if (qt) {
+        const rl = rulesRef.current;
+        const ph = physicsRef.current;
         const t = Math.max(
           0,
           Math.min(1, (now - qt.startMs) / Math.max(1, qt.durationMs))
         );
-        // Smooth ease-out cubic
-        const ease = 1 - Math.pow(1 - t, 3);
+        // Smooth ease-in-out cubic so docking glides naturally into the city
+        const ease =
+          t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
         let dLng = qt.toLng - qt.fromLng;
         if (dLng > 180) dLng -= 360;
         if (dLng < -180) dLng += 360;
@@ -1714,14 +1913,65 @@ export default function PeregrinuGame() {
           qt.toLat,
           qt.toLng
         );
-        physicsRef.current.lat = curLat;
-        physicsRef.current.lng = curLng;
-        physicsRef.current.bearingRad = brg;
+        const stepDistKm = haversineKm(qt.prevLat, qt.prevLng, curLat, curLng);
+        const onLandNow =
+          rl.world && qt.medium === "sea"
+            ? isPointOnPhysicalLand(curLng, curLat, qt.tick, rl.world.lands)
+            : qt.medium === "land";
+        const effMed: TravelMedium =
+          qt.medium === "sea" && !onLandNow ? "sea" : "land";
+        const effPawn: PawnVisualState =
+          effMed === "sea" ? "boat" : "stagecoach";
+
+        // Account for actual docking distance & score honestly!
+        if (stepDistKm > 0.01 && rl.world && rl.room) {
+          if (effMed === "sea") {
+            const seaInfo = seaPointsPerKm(rl.room.mode, curLat, curLng, brg);
+            ph.seaKm += stepDistKm;
+            ph.totalPoints += stepDistKm * seaInfo.ptsPerKm;
+          } else {
+            const mult = landPointsPerKm(
+              rl.room.mode,
+              curLat,
+              curLng,
+              rl.world.nav.terrainGrid
+            );
+            ph.landKm += stepDistKm;
+            ph.totalPoints += stepDistKm * mult;
+          }
+          qt.kmSinceTrailPt += stepDistKm;
+        }
+
+        qt.prevLat = curLat;
+        qt.prevLng = curLng;
+
+        ph.lat = curLat;
+        ph.lng = curLng;
+        ph.bearingRad = brg;
         livePawnRef.current.lat = curLat;
         livePawnRef.current.lng = curLng;
         livePawnRef.current.bearingRad = brg;
-        livePawnRef.current.pawnState = qt.transitPawn;
-        livePawnRef.current.speedRatio = 1.0;
+        livePawnRef.current.pawnState = effPawn;
+        livePawnRef.current.speedRatio = t < 1 ? 0.85 : 0;
+
+        // Record intermediate docking waypoints into ph.trail so replay glides smoothly too!
+        if (qt.kmSinceTrailPt >= 22 || t >= 1) {
+          qt.kmSinceTrailPt = 0;
+          ph.trail.push({
+            lat: Number(curLat.toFixed(4)),
+            lng: Number(curLng.toFixed(4)),
+            tick: qt.tick,
+            medium: effMed,
+            pawnState: effPawn,
+            kingdomId: qt.kingdomId,
+            cityId: t >= 1 ? qt.finalCityId : undefined,
+          });
+        }
+
+        if (now - lastHudSyncAt >= 90 || t >= 1) {
+          lastHudSyncAt = now;
+          syncPhysicsToReact();
+        }
 
         if (t >= 1) {
           quickTransitRef.current = null;
@@ -1961,10 +2211,11 @@ export default function PeregrinuGame() {
       ph.currentCityId = hitCity ? hitCity.id : null;
 
       const lastPt = ph.trail[ph.trail.length - 1];
+      const isDestHit = Boolean(hitCity && hitCity.id === rl.destCityId);
       if (
         !lastPt ||
         haversineKm(lastPt.lat, lastPt.lng, movedPos.lat, movedPos.lng) >= 28 ||
-        (hitCity && hitCity.id !== prevCityId)
+        (isDestHit && hitCity && hitCity.id !== prevCityId)
       ) {
         ph.trail.push({
           lat: Number(movedPos.lat.toFixed(4)),
@@ -1973,7 +2224,7 @@ export default function PeregrinuGame() {
           medium: rl.medium,
           pawnState: activePawn,
           kingdomId: rl.kingdomId,
-          cityId: hitCity?.id,
+          cityId: isDestHit ? hitCity?.id : undefined,
         });
       }
 
@@ -1985,19 +2236,17 @@ export default function PeregrinuGame() {
         departedCityIdRef.current = hitCity.id;
         livePawnRef.current.speedRatio = 0;
 
-        const verb = rl.medium === "sea" ? "Made landfall at" : "Arrived in";
-        const stepTxt = `${tickToDateInfo(rl.journeyTick).label}: ${verb} ${hitCity.name}`;
-        ph.summarySteps.push(stepTxt);
-        ph.chronicle.push({
-          text: stepTxt,
-          tick: rl.journeyTick,
-          lat: movedPos.lat,
-          lng: movedPos.lng,
-          medium: rl.medium,
-          pawnState: activePawn,
-          kingdomId: rl.kingdomId,
-          cityId: hitCity.id,
-        });
+        // Only record an arrival event automatically when reaching the final destination;
+        // intermediate cities are ONLY recorded if the player switches mode (wander/sail/settle) there!
+        if (isDestHit) {
+          recordCityArrivalEvent(
+            hitCity,
+            rl.journeyTick,
+            rl.kingdomId,
+            rl.medium,
+            activePawn
+          );
+        }
 
         syncPhysicsToReact();
         lastHudSyncAt = now;
@@ -2020,7 +2269,13 @@ export default function PeregrinuGame() {
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [pushUndoSnapshot, showToast, syncPhysicsToReact, handleCityArrival]);
+  }, [
+    pushUndoSnapshot,
+    recordCityArrivalEvent,
+    showToast,
+    syncPhysicsToReact,
+    handleCityArrival,
+  ]);
 
   // Visibility modes
   const countryVisibilityMode = useMemo<CountryVisibilityMode>(() => {
@@ -2677,6 +2932,7 @@ export default function PeregrinuGame() {
         liveTrail={room?.status === "playing" ? trail : []}
         revealPaths={revealPaths}
         isReplayPlaying={isCinematicPlaying}
+        replayRunSeq={replayRunSeq}
         floatingEvents={floatingEvents}
         selectedPathId={
           room?.status === "reveal" && !isCinematicPlaying
@@ -2747,7 +3003,13 @@ export default function PeregrinuGame() {
                       className="w-2 h-2 border border-[#23170e]"
                       style={{ backgroundColor: getCountryColor(destKingdom.id, destKingdom.color) }}
                     />
-                    <span className="font-semibold">{destKingdom.name}</span>
+                    <span className="font-semibold">
+                      {getKingdomDisplayName(
+                        destKingdom.id,
+                        displayedTick,
+                        destKingdom.name
+                      )}
+                    </span>
                   </button>
                 )}
               </div>
@@ -2787,7 +3049,11 @@ export default function PeregrinuGame() {
                   }}
                 />
                 <span className="truncate max-w-[140px]">
-                  {playerKingdom?.name || kingdomId}
+                  {getKingdomDisplayName(
+                    kingdomId,
+                    displayedTick,
+                    playerKingdom?.name
+                  )}
                 </span>
               </div>
             </button>
@@ -2935,7 +3201,7 @@ export default function PeregrinuGame() {
             </button>
           </div>
           <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 text-xs">
-            {chronicle.map((entry, idx) => (
+            {normalizeChronicleEntries(chronicle, world.meta).map((entry, idx) => (
               <button
                 key={idx}
                 type="button"
@@ -3114,6 +3380,8 @@ export default function PeregrinuGame() {
             playerId={playerId}
             roundSpec={currentRoundSpec}
             isCinematicPlaying={isCinematicPlaying}
+            displayedTick={displayedTick}
+            currentKingdomId={kingdomId}
             replayingPathId={replayingPathId}
             replayingPathLabel={replayingPathLabel}
             selectedPathId={selectedPathId}
