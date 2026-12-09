@@ -1250,6 +1250,7 @@ export default function Globe3D({
       headLat: number,
       headLng: number,
       headBearingRad: number,
+      headSpeedRatio: number,
       isSeaNow: boolean,
       rgb: [number, number, number],
       nowMs: number,
@@ -1295,7 +1296,7 @@ export default function Globe3D({
       } else {
         const landSpacingKm = Math.max(18, Math.min(55, 14 + altitude * 85));
         const stampSpacingKm = isSeaNow
-          ? Math.max(12, Math.min(34, landSpacingKm * 0.62))
+          ? Math.max(7, Math.min(44, 48 * miniScale))
           : landSpacingKm;
 
         if (segKm >= stampSpacingKm) {
@@ -1390,7 +1391,7 @@ export default function Globe3D({
         stampedTrailPoints.splice(0, firstAlive);
       }
 
-      if (stampedTrailPoints.length === 0) {
+      if (stampedTrailPoints.length === 0 && !(isSeaNow && headSpeedRatio > 0.02)) {
         trailGeo.setDrawRange(0, 0);
         return;
       }
@@ -1419,25 +1420,6 @@ export default function Globe3D({
         trailColBuf[c4 + 2] = b;
         trailColBuf[c4 + 3] = a;
         vCount++;
-      };
-
-      const pushQuad = (
-        p0: [number, number, number],
-        p1: [number, number, number],
-        p2: [number, number, number],
-        p3: [number, number, number],
-        c0: [number, number, number, number],
-        c1: [number, number, number, number],
-        c2: [number, number, number, number],
-        c3: [number, number, number, number]
-      ) => {
-        if (vCount + 6 > MAX_TRAIL_VERTS) return;
-        pushVert(p0[0], p0[1], p0[2], c0[0], c0[1], c0[2], c0[3]);
-        pushVert(p1[0], p1[1], p1[2], c1[0], c1[1], c1[2], c1[3]);
-        pushVert(p2[0], p2[1], p2[2], c2[0], c2[1], c2[2], c2[3]);
-        pushVert(p0[0], p0[1], p0[2], c0[0], c0[1], c0[2], c0[3]);
-        pushVert(p2[0], p2[1], p2[2], c2[0], c2[1], c2[2], c2[3]);
-        pushVert(p3[0], p3[1], p3[2], c3[0], c3[1], c3[2], c3[3]);
       };
 
       const pushDisc = (
@@ -1535,144 +1517,164 @@ export default function Globe3D({
         );
       }
 
-      // 2. Emit diverging V-shaped sea wakes (twin foam crests + soft inner water churn)
-      const emitWakeSegment = (
-        aPos: [number, number, number],
-        aRight: [number, number, number],
-        aAgeFrac: number,
-        bPos: [number, number, number],
-        bRight: [number, number, number],
-        bAgeFrac: number
+      // 2. Emit decoupled, feathered V-shaped water wake ripples (clean at any speed or turn angle!)
+      const emitFeatheredArm = (
+        cx: number,
+        cy: number,
+        cz: number,
+        dirX: number,
+        dirY: number,
+        dirZ: number,
+        perpX: number,
+        perpY: number,
+        perpZ: number,
+        length: number,
+        halfW: number,
+        cr: number,
+        cg: number,
+        cb: number,
+        peakAlpha: number
       ) => {
-        const aLife = Math.max(0, 1 - aAgeFrac);
-        const bLife = Math.max(0, 1 - bAgeFrac);
-        const aSpread =
-          (0.0014 + 0.0155 * Math.pow(aAgeFrac, 0.72)) * miniScale;
-        const bSpread =
-          (0.0014 + 0.0155 * Math.pow(bAgeFrac, 0.72)) * miniScale;
-        const aArmW = (0.00055 + 0.0009 * Math.pow(aAgeFrac, 0.55)) * miniScale;
-        const bArmW = (0.00055 + 0.0009 * Math.pow(bAgeFrac, 0.55)) * miniScale;
-
-        const aCrestAlpha = 0.78 * Math.pow(aLife, 0.9);
-        const bCrestAlpha = 0.78 * Math.pow(bLife, 0.9);
-        const aWashAlpha = 0.24 * Math.pow(aLife, 1.15);
-        const bWashAlpha = 0.24 * Math.pow(bLife, 1.15);
-
-        const offsetPt = (
-          p: [number, number, number],
-          r: [number, number, number],
-          d: number
-        ): [number, number, number] => [
-          p[0] + r[0] * d,
-          p[1] + r[1] * d,
-          p[2] + r[2] * d,
+        // 3 stations along the stroke: start (0), mid (0.42), end (1.0)
+        // Tapering both width and alpha to 0 at both ends eliminates all harsh polygon joints!
+        const pStart: [number, number, number] = [cx, cy, cz];
+        const mx = cx + dirX * (length * 0.42);
+        const my = cy + dirY * (length * 0.42);
+        const mz = cz + dirZ * (length * 0.42);
+        const pEnd: [number, number, number] = [
+          cx + dirX * length,
+          cy + dirY * length,
+          cz + dirZ * length,
         ];
 
-        // Soft turbulent inner V-wash between left and right foam crests
-        const aLIn = offsetPt(aPos, aRight, -aSpread);
-        const bLIn = offsetPt(bPos, bRight, -bSpread);
-        const aRIn = offsetPt(aPos, aRight, aSpread);
-        const bRIn = offsetPt(bPos, bRight, bSpread);
+        const mL: [number, number, number] = [
+          mx - perpX * halfW,
+          my - perpY * halfW,
+          mz - perpZ * halfW,
+        ];
+        const mR: [number, number, number] = [
+          mx + perpX * halfW,
+          my + perpY * halfW,
+          mz + perpZ * halfW,
+        ];
+        const mC: [number, number, number] = [mx, my, mz];
 
-        // Left half of inner wash (centerline transparent -> crest pale cyan)
-        pushQuad(
-          aPos,
-          bPos,
-          bLIn,
-          aLIn,
-          [0.62, 0.85, 0.96, aWashAlpha * 0.25],
-          [0.62, 0.85, 0.96, bWashAlpha * 0.25],
-          [0.72, 0.9, 0.98, bWashAlpha],
-          [0.72, 0.9, 0.98, aWashAlpha]
-        );
-        // Right half of inner wash
-        pushQuad(
-          aPos,
-          bPos,
-          bRIn,
-          aRIn,
-          [0.62, 0.85, 0.96, aWashAlpha * 0.25],
-          [0.62, 0.85, 0.96, bWashAlpha * 0.25],
-          [0.72, 0.9, 0.98, bWashAlpha],
-          [0.72, 0.9, 0.98, aWashAlpha]
-        );
-
-        // Left crisp white V-crest arm
-        const aLOut = offsetPt(aPos, aRight, -(aSpread + aArmW));
-        const bLOut = offsetPt(bPos, bRight, -(bSpread + bArmW));
-        pushQuad(
-          aLIn,
-          bLIn,
-          bLOut,
-          aLOut,
-          [0.9, 0.97, 1.0, aCrestAlpha],
-          [0.9, 0.97, 1.0, bCrestAlpha],
-          [0.9, 0.97, 1.0, 0.0],
-          [0.9, 0.97, 1.0, 0.0]
-        );
-
-        // Right crisp white V-crest arm
-        const aROut = offsetPt(aPos, aRight, aSpread + aArmW);
-        const bROut = offsetPt(bPos, bRight, bSpread + bArmW);
-        pushQuad(
-          aRIn,
-          bRIn,
-          bROut,
-          aROut,
-          [0.9, 0.97, 1.0, aCrestAlpha],
-          [0.9, 0.97, 1.0, bCrestAlpha],
-          [0.9, 0.97, 1.0, 0.0],
-          [0.9, 0.97, 1.0, 0.0]
-        );
+        // 4 triangles forming a diamond with bright centerline fading to 0 at edges & tips
+        if (vCount + 12 > MAX_TRAIL_VERTS) return;
+        // Front-left
+        pushVert(pStart[0], pStart[1], pStart[2], cr, cg, cb, 0);
+        pushVert(mC[0], mC[1], mC[2], cr, cg, cb, peakAlpha);
+        pushVert(mL[0], mL[1], mL[2], cr, cg, cb, 0);
+        // Front-right
+        pushVert(pStart[0], pStart[1], pStart[2], cr, cg, cb, 0);
+        pushVert(mR[0], mR[1], mR[2], cr, cg, cb, 0);
+        pushVert(mC[0], mC[1], mC[2], cr, cg, cb, peakAlpha);
+        // Back-left
+        pushVert(mC[0], mC[1], mC[2], cr, cg, cb, peakAlpha);
+        pushVert(pEnd[0], pEnd[1], pEnd[2], cr, cg, cb, 0);
+        pushVert(mL[0], mL[1], mL[2], cr, cg, cb, 0);
+        // Back-right
+        pushVert(mC[0], mC[1], mC[2], cr, cg, cb, peakAlpha);
+        pushVert(mR[0], mR[1], mR[2], cr, cg, cb, 0);
+        pushVert(pEnd[0], pEnd[1], pEnd[2], cr, cg, cb, 0);
       };
 
-      let lastSeaPt: StampedTrailPoint | null = null;
+      const emitSeaWakeChevron = (
+        pos: [number, number, number],
+        right: [number, number, number],
+        forward: [number, number, number],
+        ageFrac: number
+      ) => {
+        const life = Math.max(0, 1 - ageFrac);
+        const crestAlpha = 0.8 * Math.pow(life, 0.95);
+        const washAlpha = 0.34 * Math.pow(life, 1.1);
+        if (crestAlpha < 0.005) return;
+
+        // Lateral separation grows gently with age (bounded so slow movement & sharp turns stay crisp)
+        const latShift =
+          (0.0011 + 0.0046 * Math.pow(ageFrac, 0.68)) * miniScale;
+        const armLen =
+          (0.0044 + 0.0042 * Math.pow(ageFrac, 0.6)) * miniScale;
+        const crestHalfW =
+          (0.00055 + 0.0006 * Math.pow(ageFrac, 0.55)) * miniScale;
+        const washHalfW = crestHalfW * 2.2;
+
+        // Swept-back V angle (~26 deg outward from -forward)
+        const sinA = 0.438;
+        const cosA = 0.899;
+
+        for (const sideSign of [-1, 1]) {
+          // Arm direction: backward (-forward) + outward (sideSign * right)
+          const dx = -forward[0] * cosA + right[0] * (sideSign * sinA);
+          const dy = -forward[1] * cosA + right[1] * (sideSign * sinA);
+          const dz = -forward[2] * cosA + right[2] * (sideSign * sinA);
+
+          // Perpendicular in tangent plane: forward * sinA + right * (sideSign * cosA)
+          const px = forward[0] * sinA + right[0] * (sideSign * cosA);
+          const py = forward[1] * sinA + right[1] * (sideSign * cosA);
+          const pz = forward[2] * sinA + right[2] * (sideSign * cosA);
+
+          // Origin of this arm: slightly ahead along +forward and offset laterally by latShift
+          const ox =
+            pos[0] + right[0] * (sideSign * latShift) + forward[0] * (armLen * 0.18);
+          const oy =
+            pos[1] + right[1] * (sideSign * latShift) + forward[1] * (armLen * 0.18);
+          const oz =
+            pos[2] + right[2] * (sideSign * latShift) + forward[2] * (armLen * 0.18);
+
+          // Soft pale-cyan water wash under the white crest
+          emitFeatheredArm(
+            ox,
+            oy,
+            oz,
+            dx,
+            dy,
+            dz,
+            px,
+            py,
+            pz,
+            armLen * 1.12,
+            washHalfW,
+            0.55,
+            0.84,
+            0.97,
+            washAlpha
+          );
+          // Crisp bright-white foam V-cut crest
+          emitFeatheredArm(
+            ox,
+            oy,
+            oz,
+            dx,
+            dy,
+            dz,
+            px,
+            py,
+            pz,
+            armLen,
+            crestHalfW,
+            0.92,
+            0.98,
+            1.0,
+            crestAlpha
+          );
+        }
+      };
+
       for (let i = 0; i < stampedTrailPoints.length; i++) {
         const pt = stampedTrailPoints[i];
-        if (!pt.isSea) {
-          lastSeaPt = null;
-          continue;
-        }
+        if (!pt.isSea) continue;
         const ageMs = nowMs - pt.stampedAtMs;
         if (ageMs < 0 || ageMs >= TRAIL_FADE_DURATION_MS) continue;
-
-        if (lastSeaPt && lastSeaPt.legId === pt.legId) {
-          const prevAgeFrac = Math.min(
-            1,
-            Math.max(0, (nowMs - lastSeaPt.stampedAtMs) / TRAIL_FADE_DURATION_MS)
-          );
-          const curAgeFrac = Math.min(
-            1,
-            Math.max(0, ageMs / TRAIL_FADE_DURATION_MS)
-          );
-          emitWakeSegment(
-            lastSeaPt.pos,
-            lastSeaPt.right,
-            prevAgeFrac,
-            pt.pos,
-            pt.right,
-            curAgeFrac
-          );
-        }
-        lastSeaPt = pt;
+        const ageFrac = Math.min(1, Math.max(0, ageMs / TRAIL_FADE_DURATION_MS));
+        emitSeaWakeChevron(pt.pos, pt.right, pt.forward, ageFrac);
       }
 
-      // Connect the newest sea wake point smoothly right up under the boat's hull
-      if (isSeaNow && lastSeaPt && lastSeaPt.legId === currentTrailLegId) {
+      // Live bow/stern water cut right underneath the moving boat
+      if (isSeaNow && headSpeedRatio > 0.02) {
         const headPos = latLngToVec3(headLat, headLng, MAP_SURFACE_R);
         const headBasis = computeTangentBasis(headPos, headBearingRad);
-        const prevAgeFrac = Math.min(
-          1,
-          Math.max(0, (nowMs - lastSeaPt.stampedAtMs) / TRAIL_FADE_DURATION_MS)
-        );
-        emitWakeSegment(
-          lastSeaPt.pos,
-          lastSeaPt.right,
-          prevAgeFrac,
-          headPos,
-          headBasis.right,
-          0
-        );
+        emitSeaWakeChevron(headPos, headBasis.right, headBasis.forward, 0);
       }
 
       trailPosAttr.needsUpdate = true;
@@ -2162,6 +2164,7 @@ export default function Globe3D({
             lp.lat,
             lp.lng,
             lp.bearingRad,
+            lp.speedRatio,
             lp.pawnState === "boat",
             [139, 38, 29],
             timeMs,
@@ -2180,6 +2183,7 @@ export default function Globe3D({
             lp.lat,
             lp.lng,
             lp.bearingRad,
+            lp.speedRatio,
             lp.pawnState === "boat",
             hexToRgbTuple(rp.color),
             timeMs,

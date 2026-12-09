@@ -66,6 +66,7 @@ import {
   PhysicalLandPolygon,
   PlayerRoundSubmission,
   RoomState,
+  TerritorySlice,
   TravelMedium,
 } from "@/lib/types";
 
@@ -151,6 +152,62 @@ function isPointOnPhysicalLand(
     }
   }
   return false;
+}
+
+/** Checks if (lng, lat) lies inside any active territory polygon of `kingdomId` at `tick` */
+function isPointInAuthorizedKingdom(
+  lng: number,
+  lat: number,
+  kingdomId: string,
+  tick: number,
+  slices: TerritorySlice[]
+): boolean {
+  for (let i = 0; i < slices.length; i++) {
+    const s = slices[i];
+    if (
+      s.kingdomId === kingdomId &&
+      tick >= s.startTick &&
+      tick <= s.endTick &&
+      pointInSlice(lng, lat, s)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Finds the nearest valid point inside `kingdomId`'s territory polygon around (lat, lng).
+ * Prevents coastal/border cities whose pin lies slightly outside the simplified country
+ * polygon (e.g. Chalkida on the Euripus Strait) from trapping the stagecoach.
+ */
+function findNearestAuthorizedLandPoint(
+  lat: number,
+  lng: number,
+  kingdomId: string,
+  tick: number,
+  slices: TerritorySlice[],
+  preferredBearing?: number
+): { lat: number; lng: number } | null {
+  if (isPointInAuthorizedKingdom(lng, lat, kingdomId, tick, slices)) {
+    return { lat, lng };
+  }
+  const baseBrg = preferredBearing ?? 0;
+  const angleSteps = 36;
+  for (const rKm of [1.5, 3, 5, 8, 12, 18, 28, 45, 70]) {
+    for (let k = 0; k < angleSteps; k++) {
+      // Check preferred direction first, fanning out symmetrically ±10 deg, ±20 deg, ...
+      const idx = k === 0 ? 0 : k % 2 === 1 ? Math.ceil(k / 2) : -k / 2;
+      const brg = baseBrg + (idx * Math.PI * 2) / angleSteps;
+      const cand = stepLatLng(lat, lng, brg, rKm);
+      if (
+        isPointInAuthorizedKingdom(cand.lng, cand.lat, kingdomId, tick, slices)
+      ) {
+        return cand;
+      }
+    }
+  }
+  return null;
 }
 
 /** Finds nearest valid water coordinate just off `city` so embarking into a boat never places a boat on dry land */
@@ -866,9 +923,15 @@ export default function PeregrinuGame() {
       const curTick = Math.round(p0.tick + (p1.tick - p0.tick) * segFrac);
       const isSettlingSeg =
         p1.tick > p0.tick && Math.hypot(dLng, p1.lat - p0.lat) < 0.25;
+      const isOnLandNow =
+        world && p1.medium === "sea"
+          ? isPointOnPhysicalLand(curLng, curLat, curTick, world.lands)
+          : false;
+      const effectiveMedium: TravelMedium =
+        p1.medium === "sea" && !isOnLandNow ? "sea" : "land";
       const curPawnState: PawnVisualState = isSettlingSeg
         ? "house"
-        : p1.medium === "sea"
+        : effectiveMedium === "sea"
           ? "boat"
           : "stagecoach";
 
@@ -888,14 +951,14 @@ export default function PeregrinuGame() {
 
       setJourneyTick(curTick);
       setKingdomId(segFrac > 0.5 ? p1.kingdomId : p0.kingdomId);
-      setMedium(p1.medium);
+      setMedium(effectiveMedium);
       setCinematicTrail([
         ...pts.slice(0, segIdx + 1),
         {
           lat: curLat,
           lng: curLng,
           tick: curTick,
-          medium: p1.medium,
+          medium: effectiveMedium,
           pawnState: curPawnState,
           kingdomId: p1.kingdomId,
         },
@@ -1176,7 +1239,17 @@ export default function PeregrinuGame() {
     setScoutTick(null);
     setSelection({ kind: "player" });
 
-    const finalizeWander = (targetLat: number, targetLng: number) => {
+    const finalizeWander = (rawLat: number, rawLng: number) => {
+      const validPt = findNearestAuthorizedLandPoint(
+        rawLat,
+        rawLng,
+        kingdomId,
+        journeyTick,
+        world.slices
+      );
+      const targetLat = validPt ? validPt.lat : rawLat;
+      const targetLng = validPt ? validPt.lng : rawLng;
+
       ph.lat = targetLat;
       ph.lng = targetLng;
       livePawnRef.current.lat = targetLat;
@@ -1200,33 +1273,56 @@ export default function PeregrinuGame() {
       frameCamera(enc.centerLat, enc.centerLng, enc.cameraDist, true);
     };
 
-    // If currently in the sea inside `city`'s radius, zip the BOAT rapidly to `city`'s exact coordinate BEFORE turning into a coach!
+    // If currently in the sea inside `city`'s radius, disembark smoothly onto authorized land at `city`!
     if (
       medium === "sea" &&
       city &&
       haversineKm(ph.lat, ph.lng, city.lat, city.lng) > 1.5
     ) {
+      const landTarget =
+        findNearestAuthorizedLandPoint(
+          city.lat,
+          city.lng,
+          kingdomId,
+          journeyTick,
+          world.slices
+        ) || { lat: city.lat, lng: city.lng };
       quickTransitRef.current = {
         fromLat: ph.lat,
         fromLng: ph.lng,
-        toLat: city.lat,
-        toLng: city.lng,
+        toLat: landTarget.lat,
+        toLng: landTarget.lng,
         startMs: performance.now(),
         durationMs: 260,
-        transitPawn: "boat",
+        transitPawn: "stagecoach",
         onComplete: () => {
           ph.trail.push({
-            lat: Number(city.lat.toFixed(4)),
-            lng: Number(city.lng.toFixed(4)),
+            lat: Number(landTarget.lat.toFixed(4)),
+            lng: Number(landTarget.lng.toFixed(4)),
             tick: journeyTick,
-            medium: "sea",
-            pawnState: "boat",
+            medium: "land",
+            pawnState: "stagecoach",
             kingdomId,
             cityId: city.id,
           });
-          finalizeWander(city.lat, city.lng);
+          finalizeWander(landTarget.lat, landTarget.lng);
         },
       };
+      return;
+    }
+
+    // If already on valid land, stay put instead of snapping onto a coastal city pin that may lie offshore
+    if (
+      medium === "land" &&
+      isPointInAuthorizedKingdom(
+        ph.lng,
+        ph.lat,
+        kingdomId,
+        journeyTick,
+        world.slices
+      )
+    ) {
+      finalizeWander(ph.lat, ph.lng);
       return;
     }
 
@@ -1740,6 +1836,42 @@ export default function PeregrinuGame() {
           actualStepKm = tryKm;
           usedBearing = tryBrg;
           break;
+        }
+      }
+
+      // Coastal/border recovery: if the pawn currently sits slightly outside its simplified
+      // territory polygon (e.g. a coastal city pin like Chalkida, or after a border shift),
+      // steer smoothly back onto the nearest valid territory point instead of blocking!
+      if (!movedPos && rl.medium === "land" && !isNavigable(ph.lat, ph.lng)) {
+        const nearestValid = findNearestAuthorizedLandPoint(
+          ph.lat,
+          ph.lng,
+          rl.kingdomId,
+          rl.journeyTick,
+          slices,
+          desiredBearing
+        );
+        if (nearestValid) {
+          const distToValid = haversineKm(
+            ph.lat,
+            ph.lng,
+            nearestValid.lat,
+            nearestValid.lng
+          );
+          const escapeBrg = initialBearingRad(
+            ph.lat,
+            ph.lng,
+            nearestValid.lat,
+            nearestValid.lng
+          );
+          if (distToValid <= stepKm) {
+            movedPos = nearestValid;
+            actualStepKm = distToValid;
+          } else {
+            movedPos = stepLatLng(ph.lat, ph.lng, escapeBrg, stepKm);
+            actualStepKm = stepKm;
+          }
+          usedBearing = escapeBrg;
         }
       }
 

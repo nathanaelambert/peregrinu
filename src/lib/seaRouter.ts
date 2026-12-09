@@ -128,24 +128,33 @@ function smoothSeaCoords(
     }
     next.push(pts[pts.length - 1]);
 
-    // Validate every smoothed segment against physical land; revert unsafe interior corners
+    // Validate every smoothed segment strictly against physical land; never allow corner-cutting across land
     if (lands && lands.length > 0) {
       const safe: [number, number][] = [next[0]];
       for (let k = 1; k < next.length; k++) {
         const prev = safe[safe.length - 1];
         const cur = next[k];
-        const isTerminal = k === next.length - 1 || safe.length === 1;
         if (
-          isTerminal ||
-          (!isPointInAnyLand(cur[1], cur[0], tick, lands) &&
-            isWaterSegmentClear(prev[0], prev[1], cur[0], cur[1], tick, lands))
+          !isPointInAnyLand(cur[1], cur[0], tick, lands) &&
+          isWaterSegmentClear(prev[0], prev[1], cur[0], cur[1], tick, lands)
         ) {
           safe.push(cur);
         } else {
           // Keep original un-cut corner from `pts` nearest this index
           const origIdx = Math.min(pts.length - 1, Math.floor((k + 1) / 2));
-          safe.push(pts[origIdx]);
+          const origPt = pts[origIdx];
+          if (
+            safe[safe.length - 1][0] !== origPt[0] ||
+            safe[safe.length - 1][1] !== origPt[1]
+          ) {
+            safe.push(origPt);
+          }
         }
+      }
+      const lastOrig = pts[pts.length - 1];
+      const lastSafe = safe[safe.length - 1];
+      if (lastSafe[0] !== lastOrig[0] || lastSafe[1] !== lastOrig[1]) {
+        safe.push(lastOrig);
       }
       pts = safe;
     } else {
@@ -289,8 +298,23 @@ export class MaritimeRouter {
     return res;
   }
 
-  public getHarborWaterPoint(port: HistoricalCity): [number, number] {
+  public getHarborWaterPoint(
+    port: HistoricalCity,
+    tick = 120
+  ): [number, number] {
     const h = this.nav.portHarbors?.[String(port.id)];
+    if (
+      h &&
+      h.length === 2 &&
+      (this.lands.length === 0 || !isPointInAnyLand(h[1], h[0], tick, this.lands))
+    ) {
+      return [h[0], h[1]];
+    }
+    const links = this.nav.portLinks[String(port.id)];
+    if (links && links.length > 0) {
+      const [snLng, snLat] = this.nav.seaNodes[links[0][0]];
+      return [snLat, snLng];
+    }
     if (h && h.length === 2) return [h[0], h[1]];
     return [port.lat, port.lng];
   }
@@ -396,8 +420,8 @@ export class MaritimeRouter {
       toPort.lat,
       toPort.lng
     );
-    const hA = this.getHarborWaterPoint(fromPort);
-    const hB = this.getHarborWaterPoint(toPort);
+    const hA = this.getHarborWaterPoint(fromPort, tick);
+    const hB = this.getHarborWaterPoint(toPort, tick);
 
     if (
       directKm < 180 &&
@@ -408,12 +432,7 @@ export class MaritimeRouter {
       const directPts =
         directKm * 1.12 * seaPointsPerKm(mode, hA[0], hA[1], brg).ptsPerKm;
       if (directPts * 1.15 < bestRouting) {
-        const rawShort: [number, number][] = [
-          [fromPort.lat, fromPort.lng],
-          hA,
-          hB,
-          [toPort.lat, toPort.lng],
-        ];
+        const rawShort: [number, number][] = [hA, hB];
         return {
           totalKm: directKm * 1.12,
           totalPoints: directPts,
@@ -433,18 +452,23 @@ export class MaritimeRouter {
     }
     nodeChain.reverse();
 
-    const rawCoords: [number, number][] = [[fromPort.lat, fromPort.lng]];
-    if (haversineKm(fromPort.lat, fromPort.lng, hA[0], hA[1]) > 2) {
-      rawCoords.push(hA);
-    }
+    // Keep sea route coordinates strictly on water (hA -> seaNodes -> hB);
+    // overland city <-> harbor transfers are emitted as land legs by the caller!
+    const rawCoords: [number, number][] = [hA];
     for (const sn of nodeChain) {
       const [lng, lat] = this.nav.seaNodes[sn];
       rawCoords.push([lat, lng]);
     }
-    if (haversineKm(toPort.lat, toPort.lng, hB[0], hB[1]) > 2) {
+    if (
+      haversineKm(
+        rawCoords[rawCoords.length - 1][0],
+        rawCoords[rawCoords.length - 1][1],
+        hB[0],
+        hB[1]
+      ) > 1
+    ) {
       rawCoords.push(hB);
     }
-    rawCoords.push([toPort.lat, toPort.lng]);
 
     const smoothed = smoothSeaCoords(rawCoords, tick, this.lands);
 

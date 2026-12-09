@@ -970,9 +970,28 @@ export class SpaceTimeSolver {
         exactTotalPts += legPts;
 
         if (route && route.coords.length >= 2) {
+          const [hALat, hALng] = route.coords[0];
+          const [hBLat, hBLng] = route.coords[route.coords.length - 1];
+          const startTransferKm = haversineKm(uCity.lat, uCity.lng, hALat, hALng);
+          const endTransferKm = haversineKm(hBLat, hBLng, vCity.lat, vCity.lng);
+
+          // Overland approach from inland departure city to harbor water point (stagecoach, NOT boat!)
+          if (startTransferKm > 2) {
+            path.push({
+              lat: Number(hALat.toFixed(4)),
+              lng: Number(hALng.toFixed(4)),
+              tick: step.tick,
+              medium: "land",
+              pawnState: "stagecoach",
+              kingdomId: cityStateAtTick(uCity, step.tick).k,
+            });
+          }
+
+          // Strictly waterborne voyage between harbor water points
           for (let c = 1; c < route.coords.length; c++) {
             const [lat, lng] = route.coords[c];
-            const isLast = c === route.coords.length - 1;
+            const isLastWater = c === route.coords.length - 1;
+            const finishesAtHarbor = isLastWater && endTransferKm <= 2;
             path.push({
               lat: Number(lat.toFixed(4)),
               lng: Number(lng.toFixed(4)),
@@ -980,10 +999,24 @@ export class SpaceTimeSolver {
               medium: "sea",
               pawnState: "boat",
               kingdomId: kId,
-              cityId: isLast ? vCity.id : undefined,
-              event: isLast
+              cityId: finishesAtHarbor ? vCity.id : undefined,
+              event: finishesAtHarbor
                 ? `Landfall at ${vCity.name} (${kName})`
                 : undefined,
+            });
+          }
+
+          // Overland transfer from arrival harbor water point to inland destination city (stagecoach, NOT boat!)
+          if (endTransferKm > 2) {
+            path.push({
+              lat: Number(vCity.lat.toFixed(4)),
+              lng: Number(vCity.lng.toFixed(4)),
+              tick: step.tick,
+              medium: "land",
+              pawnState: "stagecoach",
+              kingdomId: kId,
+              cityId: vCity.id,
+              event: `Landfall at ${vCity.name} (${kName})`,
             });
           }
         } else {

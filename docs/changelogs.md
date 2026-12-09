@@ -1,6 +1,7 @@
+## 
 ## 2026 Dec 08 17:04 - Adjusting Trail
 1. ![trail](image-2.png) the trail looks weird at low speed and sharp angles. 
-2. ![blocked coach](image-3.png). The coach can be blocked sometimes. The sail is not available and moving around does nothing. The coach is still close to the city as "wander" still shows the city in 3d. 
+2. ![blocked coach](image-3.png). The coach can be blocked sometimes. The sail is not available and moving around does nothing. The coach is still close to the city as "wander" still shows the city in 3d. The coach should not be blocked. Reproduce the bug and diagnose the issue.
 3. ![ship on land](image-4.png) sometimes during replay the ship goes on land. this is not supposed to happen. 
 ## 2026 Dec 08 16:00 - Visual Correction
 1. Make sure the trailing dots appear underneath the ship/coach.
