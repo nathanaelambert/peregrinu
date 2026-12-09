@@ -1,68 +1,99 @@
-import {
-  CityTimelineRun,
-  GameMode,
-  HistoricalCity,
-  SeasonIndex,
-  TerritorySlice,
-} from "./types";
+import { AtomicRegion, GameMode, WorldCity } from "./types";
 
-export const START_YEAR = 1886;
-export const END_YEAR = 2019;
-export const TOTAL_TICKS = (END_YEAR - START_YEAR + 1) * 4; // 536
-export const SEASON_NAMES = ["Winter", "Spring", "Summer", "Fall"] as const;
+const MONTH_ABBR = [
+  "",
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
 
-export function tickToDateInfo(tick: number): {
+/** Proleptic Gregorian YYYY-MM-DD -> Julian Day Number (supports 0001 AD .. 9999+ AD) */
+export function ymdToJdn(year: number, month: number, day: number): number {
+  const a = Math.floor((14 - month) / 12);
+  const y = year + 4800 - a;
+  const m = month + 12 * a - 3;
+  return (
+    day +
+    Math.floor((153 * m + 2) / 5) +
+    365 * y +
+    Math.floor(y / 4) -
+    Math.floor(y / 100) +
+    Math.floor(y / 400) -
+    32045
+  );
+}
+
+export function isoToJdn(isoDate: string): number {
+  const parts = isoDate.split("-");
+  const y = Number(parts[0] || 1789);
+  const m = Number(parts[1] || 1);
+  const d = Number(parts[2] || 1);
+  return ymdToJdn(y, m, d);
+}
+
+export function jdnToYmd(jdn: number): {
   year: number;
-  season: SeasonIndex;
-  seasonName: (typeof SEASON_NAMES)[number];
-  label: string;
-  shortLabel: string;
+  month: number;
+  day: number;
 } {
-  const clamped = Math.max(0, Math.min(TOTAL_TICKS - 1, tick));
-  const year = START_YEAR + Math.floor(clamped / 4);
-  const season = (clamped % 4) as SeasonIndex;
-  const seasonName = SEASON_NAMES[season];
-  return {
-    year,
-    season,
-    seasonName,
-    label: `${year} · ${seasonName}`,
-    shortLabel: `${year} ${seasonName.slice(0, 2)}`,
-  };
+  const j = Math.round(jdn);
+  const a = j + 32044;
+  const b = Math.floor((4 * a + 3) / 146097);
+  const c = a - Math.floor((146097 * b) / 4);
+  const d = Math.floor((4 * c + 3) / 1461);
+  const e = c - Math.floor((1461 * d) / 4);
+  const m = Math.floor((5 * e + 2) / 153);
+  const day = e - Math.floor((153 * m + 2) / 5) + 1;
+  const month = m + 3 - 12 * Math.floor(m / 10);
+  const year = 100 * b + d - 4800 + Math.floor(m / 10);
+  return { year, month, day };
 }
 
-export function cityStateAtTick(
-  city: HistoricalCity,
-  tick: number
-): CityTimelineRun {
-  const runs = city.runs;
-  let lo = 0;
-  let hi = runs.length - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const r = runs[mid];
-    if (tick < r.s) {
-      hi = mid - 1;
-    } else if (tick > r.e) {
-      lo = mid + 1;
-    } else {
-      return r;
-    }
-  }
-  return tick < runs[0].s ? runs[0] : runs[runs.length - 1];
+export function jdnToIso(jdn: number): string {
+  const { year, month, day } = jdnToYmd(jdn);
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
-export function nextCityKingdomChangeTick(
-  city: HistoricalCity,
-  currentTick: number
-): { tick: number; newKingdomId: string } | null {
-  const cur = cityStateAtTick(city, currentTick);
-  for (const r of city.runs) {
-    if (r.s > currentTick && r.k !== cur.k) {
-      return { tick: r.s, newKingdomId: r.k };
+/** Human atlas date format: "14 Jun 1940" */
+export function formatAtlasDate(jdn: number): string {
+  const { year, month, day } = jdnToYmd(jdn);
+  return `${day} ${MONTH_ABBR[month] || "Jan"} ${year}`;
+}
+
+/** Short atlas date format: "Jun 1940" */
+export function formatShortAtlasDate(jdn: number): string {
+  const { year, month } = jdnToYmd(jdn);
+  return `${MONTH_ABBR[month] || "Jan"} ${year}`;
+}
+
+export function daysToYears(days: number): number {
+  return Math.max(0, days) / 365.25;
+}
+
+export function daysToTimePoints(days: number): number {
+  return (Math.max(0, days) / 365.25) * 1000.0;
+}
+
+/** Returns historically accurate city name at `jdn` (e.g. Constantinople -> Istanbul) */
+export function getCityDisplayName(city: WorldCity, jdn: number): string {
+  if (city.nameHistory && city.nameHistory.length > 0) {
+    for (let i = 0; i < city.nameHistory.length; i++) {
+      const [sJdn, eJdn, hName] = city.nameHistory[i];
+      if (jdn >= sJdn && (eJdn === null || jdn <= eJdn)) {
+        return hName;
+      }
     }
   }
-  return null;
+  return city.name;
 }
 
 export function haversineKm(
@@ -84,14 +115,12 @@ export function haversineKm(
 }
 
 export function normalizeLng(lng: number): number {
-  let x = ((lng + 180) % 360 + 360) % 360 - 180;
+  let x = (((lng + 180) % 360) + 360) % 360 - 180;
   if (x === -180) x = 180;
   return x;
 }
 
-/**
- * Move along sphere from (lat, lng) with bearingRad (0 = North, PI/2 = East) by distKm
- */
+/** Move along sphere from (lat, lng) with bearingRad (0 = North, PI/2 = East) by distKm */
 export function stepLatLng(
   lat: number,
   lng: number,
@@ -110,8 +139,7 @@ export function stepLatLng(
   const sinAd = Math.sin(angDist);
   const cosAd = Math.cos(angDist);
 
-  const sinPhi2 =
-    sinPhi1 * cosAd + cosPhi1 * sinAd * Math.cos(bearingRad);
+  const sinPhi2 = sinPhi1 * cosAd + cosPhi1 * sinAd * Math.cos(bearingRad);
   const phi2 = Math.asin(Math.max(-0.999998, Math.min(0.999998, sinPhi2)));
   const y = Math.sin(bearingRad) * sinAd * cosPhi1;
   const x = cosAd - sinPhi1 * Math.sin(phi2);
@@ -180,7 +208,7 @@ export function pointInRing(
     const yi = ring[i][1];
     const xj = ring[j][0];
     const yj = ring[j][1];
-    if (Math.abs(xi - xj) > 180) continue; // skip antimeridian jump edge
+    if (Math.abs(xi - xj) > 180) continue;
     const intersect =
       yi > lat !== yj > lat &&
       lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
@@ -189,16 +217,17 @@ export function pointInRing(
   return inside;
 }
 
-export function pointInSlice(
+export function pointInRegion(
   lng: number,
   lat: number,
-  slice: TerritorySlice
+  region: AtomicRegion
 ): boolean {
-  const [minLng, minLat, maxLng, maxLat] = slice.bbox;
+  const [minLng, minLat, maxLng, maxLat] = region.bbox;
   if (lat < minLat || lat > maxLat || lng < minLng || lng > maxLng) {
     return false;
   }
-  for (const poly of slice.rings) {
+  for (let p = 0; p < region.polys.length; p++) {
+    const poly = region.polys[p];
     if (poly.length === 0) continue;
     if (pointInRing(lng, lat, poly[0])) {
       let inHole = false;
@@ -209,34 +238,6 @@ export function pointInSlice(
         }
       }
       if (!inHole) return true;
-    }
-  }
-  return false;
-}
-
-export function findContainingSlice(
-  lng: number,
-  lat: number,
-  activeSlices: TerritorySlice[]
-): TerritorySlice | null {
-  for (let i = 0; i < activeSlices.length; i++) {
-    if (pointInSlice(lng, lat, activeSlices[i])) {
-      return activeSlices[i];
-    }
-  }
-  return null;
-}
-
-export function isPointInKingdom(
-  lng: number,
-  lat: number,
-  kingdomId: string,
-  activeSlices: TerritorySlice[]
-): boolean {
-  for (let i = 0; i < activeSlices.length; i++) {
-    const s = activeSlices[i];
-    if (s.kingdomId === kingdomId && pointInSlice(lng, lat, s)) {
-      return true;
     }
   }
   return false;
@@ -254,232 +255,110 @@ export function lookupTerrainMultiplier(
 }
 
 export interface OceanCurrentVector {
-  /** Eastward component (-1..1+) */
   east: number;
-  /** Northward component (-1..1+) */
   north: number;
-  /** Magnitude 0..1 */
   strength: number;
   name: string;
 }
 
-/**
- * Deterministic model of Earth's major surface ocean currents
- * (Subtropical gyres, equatorial currents, Gulf Stream, Kuroshio, Agulhas, Humboldt, ACC)
- */
-export function getOceanCurrent(
-  lat: number,
-  lng: number
-): OceanCurrentVector {
-  // Antarctic Circumpolar Current (West Wind Drift): strong eastward 42S..65S
-  if (lat <= -42 && lat >= -66) {
-    return {
-      east: 0.95,
-      north: 0.05,
-      strength: 0.95,
-      name: "Antarctic Circumpolar Current",
-    };
-  }
-
-  // North Atlantic Basin (-95 .. 0, 5 .. 66)
-  if (lng >= -95 && lng <= 2 && lat >= 5 && lat <= 66) {
-    if (lat < 22) {
-      return {
-        east: -0.82,
-        north: 0.15,
-        strength: 0.84,
-        name: "North Atlantic Equatorial Current",
-      };
-    }
-    if (lat >= 22 && lat <= 42 && lng <= -45) {
-      return {
-        east: 0.72,
-        north: 0.68,
-        strength: 0.98,
-        name: "Gulf Stream",
-      };
-    }
-    if (lat > 40 && lng > -50) {
-      return {
-        east: 0.82,
-        north: 0.42,
-        strength: 0.88,
-        name: "North Atlantic Drift",
-      };
-    }
-    if (lat >= 18 && lat <= 40 && lng >= -30) {
-      return {
-        east: -0.25,
-        north: -0.78,
-        strength: 0.82,
-        name: "Canary Current",
-      };
-    }
-  }
-
-  // South Atlantic Basin (-65 .. 20, -42 .. 5)
-  if (lng >= -65 && lng <= 20 && lat > -42 && lat < 5) {
-    if (lat > -14) {
-      return {
-        east: -0.8,
-        north: -0.1,
-        strength: 0.81,
-        name: "South Equatorial Current",
-      };
-    }
-    if (lng < -25) {
-      return {
-        east: -0.35,
-        north: -0.78,
-        strength: 0.85,
-        name: "Brazil Current",
-      };
-    }
-    if (lng > -5) {
-      return {
-        east: -0.25,
-        north: 0.82,
-        strength: 0.86,
-        name: "Benguela Current",
-      };
-    }
-  }
-
-  // Indian Ocean (20 .. 115, -42 .. 25)
-  if (lng > 20 && lng <= 115 && lat > -42 && lat <= 25) {
-    if (lng <= 46 && lat <= -16) {
-      return {
-        east: -0.62,
-        north: -0.72,
-        strength: 0.95,
-        name: "Agulhas Current",
-      };
-    }
-    if (lat < -5 && lat >= -22) {
-      return {
-        east: -0.82,
-        north: 0.05,
-        strength: 0.82,
-        name: "Indian South Equatorial Current",
-      };
-    }
-    if (lat >= -5) {
-      return {
-        east: 0.72,
-        north: 0.22,
-        strength: 0.75,
-        name: "Monsoon Drift",
-      };
-    }
-  }
-
-  // North Pacific (115 .. 180 or -180 .. -105, 5 .. 62)
-  if ((lng > 115 || lng < -105) && lat >= 5 && lat <= 62) {
-    if (lat < 20) {
-      return {
-        east: -0.85,
-        north: 0.1,
-        strength: 0.86,
-        name: "North Pacific Equatorial Current",
-      };
-    }
-    if (lng > 118 && lng <= 155 && lat >= 20 && lat <= 38) {
-      return {
-        east: 0.68,
-        north: 0.72,
-        strength: 0.98,
-        name: "Kuroshio Current",
-      };
-    }
-    if (lat >= 36 && lat <= 52) {
-      return {
-        east: 0.88,
-        north: 0.08,
-        strength: 0.88,
-        name: "North Pacific Current",
-      };
-    }
-    if (lng < -110 && lat >= 20 && lat < 42) {
-      return {
-        east: 0.22,
-        north: -0.8,
-        strength: 0.83,
-        name: "California Current",
-      };
-    }
-  }
-
-  // South Pacific (142 .. 180 or -180 .. -68, -42 .. 5)
-  if ((lng > 142 || lng < -68) && lat > -42 && lat < 5) {
-    if (lat > -16) {
-      return {
-        east: -0.84,
-        north: -0.05,
-        strength: 0.84,
-        name: "South Pacific Equatorial Current",
-      };
-    }
-    if (lng > 145 && lng <= 168) {
-      return {
-        east: 0.15,
-        north: -0.85,
-        strength: 0.86,
-        name: "East Australian Current",
-      };
-    }
-    if (lng >= -92 && lng < -68) {
-      return {
-        east: -0.2,
-        north: 0.88,
-        strength: 0.9,
-        name: "Humboldt (Peru) Current",
-      };
-    }
-  }
-
-  // Mediterranean / Enclosed / Mild drift
-  return {
-    east: 0.2,
-    north: 0.0,
-    strength: 0.2,
-    name: "Coastal / Calm Waters",
-  };
+interface CurrentBelt {
+  name: string;
+  latMin: number;
+  latMax: number;
+  lngMin: number;
+  lngMax: number;
+  east: number;
+  north: number;
 }
 
-/**
- * Compute points per km on land for a given mode & position
- */
+const OCEAN_CURRENT_BELTS: CurrentBelt[] = [
+  { name: "Gulf Stream", latMin: 24, latMax: 44, lngMin: -81, lngMax: -40, east: 0.9, north: 0.55 },
+  { name: "North Atlantic Drift", latMin: 40, latMax: 62, lngMin: -42, lngMax: 6, east: 0.95, north: 0.35 },
+  { name: "Canary Current", latMin: 12, latMax: 38, lngMin: -25, lngMax: -7, east: -0.35, north: -0.85 },
+  { name: "North Equatorial Current (Atlantic)", latMin: 7, latMax: 22, lngMin: -72, lngMax: -18, east: -0.95, north: -0.1 },
+  { name: "South Equatorial Current (Atlantic)", latMin: -18, latMax: 2, lngMin: -42, lngMax: 8, east: -0.9, north: 0.1 },
+  { name: "Brazil Current", latMin: -42, latMax: -12, lngMin: -58, lngMax: -32, east: -0.25, north: -0.85 },
+  { name: "Benguela Current", latMin: -36, latMax: -8, lngMin: 2, lngMax: 18, east: -0.25, north: 0.85 },
+  { name: "Kuroshio Current", latMin: 20, latMax: 42, lngMin: 122, lngMax: 155, east: 0.85, north: 0.6 },
+  { name: "North Pacific Current", latMin: 36, latMax: 52, lngMin: 150, lngMax: 180, east: 0.95, north: 0.05 },
+  { name: "North Pacific Current", latMin: 36, latMax: 52, lngMin: -180, lngMax: -125, east: 0.95, north: -0.05 },
+  { name: "California Current", latMin: 18, latMax: 42, lngMin: -130, lngMax: -108, east: 0.25, north: -0.85 },
+  { name: "North Equatorial Current (Pacific)", latMin: 6, latMax: 21, lngMin: -180, lngMax: -85, east: -0.95, north: 0.0 },
+  { name: "North Equatorial Current (Pacific)", latMin: 6, latMax: 21, lngMin: 125, lngMax: 180, east: -0.95, north: 0.0 },
+  { name: "East Australian Current", latMin: -38, latMax: -16, lngMin: 148, lngMax: 162, east: -0.1, north: -0.85 },
+  { name: "Humboldt Current", latMin: -44, latMax: -4, lngMin: -84, lngMax: -69, east: -0.2, north: 0.9 },
+  { name: "Agulhas Current", latMin: -38, latMax: -14, lngMin: 24, lngMax: 45, east: -0.45, north: -0.8 },
+  { name: "Indian South Equatorial", latMin: -20, latMax: -5, lngMin: 48, lngMax: 112, east: -0.9, north: 0.0 },
+  { name: "West Australian Current", latMin: -36, latMax: -16, lngMin: 102, lngMax: 116, east: -0.15, north: 0.8 },
+  { name: "Antarctic Circumpolar Current", latMin: -66, latMax: -42, lngMin: -180, lngMax: 180, east: 1.0, north: 0.0 },
+];
+
+export function oceanCurrentAt(lat: number, lng: number): OceanCurrentVector {
+  let east = 0;
+  let north = 0;
+  let hits = 0;
+  let name = "";
+
+  for (const b of OCEAN_CURRENT_BELTS) {
+    if (lat >= b.latMin && lat <= b.latMax && lng >= b.lngMin && lng <= b.lngMax) {
+      east += b.east;
+      north += b.north;
+      hits++;
+      if (!name) name = b.name;
+    }
+  }
+
+  if (hits === 0) {
+    if (Math.abs(lat) < 23) {
+      east = -0.35;
+      name = "Trade Winds Drift";
+    } else if (Math.abs(lat) > 35 && Math.abs(lat) < 62) {
+      east = 0.35;
+      name = "Westerlies Drift";
+    } else {
+      return { east: 0, north: 0, strength: 0, name: "Calm Waters" };
+    }
+  } else {
+    east /= hits;
+    north /= hits;
+  }
+
+  const strength = Math.min(1.0, Math.hypot(east, north));
+  return { east, north, strength, name };
+}
+
 export function landPointsPerKm(
   mode: GameMode,
   lat: number,
   lng: number,
   terrainGrid: number[]
 ): number {
-  if (mode !== "adventurer") {
-    return 1.0; // 1000 km = 1000 pts
-  }
-  return lookupTerrainMultiplier(lat, lng, terrainGrid); // 1.0 .. 3.5 pts/km
+  if (mode !== "adventurer") return 1.0;
+  return lookupTerrainMultiplier(lat, lng, terrainGrid);
 }
 
-/**
- * Compute points per km at sea for a given mode, position, and headingRad (0=N, PI/2=E)
- */
 export function seaPointsPerKm(
   mode: GameMode,
   lat: number,
   lng: number,
-  bearingRad: number
-): { ptsPerKm: number; alignment: number; currentName: string } {
+  travelBearingRad: number
+): { ptsPerKm: number; currentName: string; alignment: number } {
+  const cur = oceanCurrentAt(lat, lng);
   if (mode !== "adventurer") {
-    return { ptsPerKm: 0.1, alignment: 0, currentName: "" }; // 10000 km = 1000 pts
+    return { ptsPerKm: 0.1, currentName: cur.name, alignment: 0 };
   }
-  const cur = getOceanCurrent(lat, lng);
-  const headEast = Math.sin(bearingRad);
-  const headNorth = Math.cos(bearingRad);
-  const dot = headEast * cur.east + headNorth * cur.north; // -1 .. +1
-  // In Adventurer mode, sea movement is expensive (0.28 pt/km) unless following dominant currents (~0.09 pt/km);
-  // fighting directly against strong currents costs up to ~0.46 pt/km.
-  let ptsPerKm = 0.28 - dot * 0.19;
-  ptsPerKm = Math.max(0.085, Math.min(0.48, ptsPerKm));
-  return { ptsPerKm, alignment: dot, currentName: cur.name };
+  if (cur.strength < 0.05) {
+    return { ptsPerKm: 0.25, currentName: "Calm Waters", alignment: 0 };
+  }
+  const travelEast = Math.sin(travelBearingRad);
+  const travelNorth = Math.cos(travelBearingRad);
+  const dot =
+    (travelEast * cur.east + travelNorth * cur.north) / (cur.strength || 1);
+  const clampedDot = Math.max(-1, Math.min(1, dot));
+  const raw = 0.28 - 0.2 * clampedDot * cur.strength;
+  return {
+    ptsPerKm: Math.max(0.08, Math.min(0.48, raw)),
+    currentName: cur.name,
+    alignment: clampedDot,
+  };
 }

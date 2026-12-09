@@ -218,7 +218,7 @@ export default function MobileJoystick({
   return (
     <div
       id="compass-helm-joystick"
-      className="pointer-events-auto fixed bottom-[4.4rem] left-1/2 -translate-x-1/2 z-30 select-none touch-none flex flex-col items-center"
+      className="pointer-events-auto fixed bottom-5 left-1/2 -translate-x-1/2 z-30 select-none touch-none flex flex-col items-center"
     >
       <div
         id="compass-helm-panel"

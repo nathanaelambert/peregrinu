@@ -1,5 +1,3 @@
-export type SeasonIndex = 0 | 1 | 2 | 3; // 0: Winter, 1: Spring, 2: Summer, 3: Fall
-
 export type GameMode = "efficient" | "quick" | "adventurer";
 
 export type TravelMedium = "land" | "sea";
@@ -8,109 +6,155 @@ export type PawnVisualState = "stagecoach" | "boat" | "house";
 
 export type EntityDisplayMode = "hidden" | "highlighted" | "selected";
 
-export interface HistoricalEventRecord {
+export interface WorldPolity {
   id: number;
-  tick: number;
-  year: number;
-  season: SeasonIndex;
-  title: string;
-  summary: string;
-  wikipediaUrl: string;
-  countries: string[];
-  kind?: "war" | "treaty" | "created" | "disappeared" | "border_change";
-}
-
-export interface KingdomMeta {
-  id: string;
+  qid: string;
   name: string;
+  colorGroupId: string;
   color: string;
-  overview: string;
   wikipediaUrl: string;
-  /** Contiguous [startTick, endTick] intervals during which this country exists on the globe */
-  lifespans: [number, number][];
-  /** Event IDs (into meta.events) where this country appeared, disappeared, or changed borders */
+  summary: string;
+  confidence: "verified" | "bootstrapped";
+  firstJdn: number;
+  lastJdn: number;
   eventIds: number[];
 }
 
-export interface CityTimelineRun {
-  /** Starting global tick index (inclusive) */
-  s: number;
-  /** Ending global tick index (inclusive) */
-  e: number;
-  /** Kingdom ID during [s, e] */
-  k: string;
-  /** Connected land enclave component ID during [s, e] */
-  p: number;
+export interface AtomicRegion {
+  id: number;
+  slug: string;
+  name: string;
+  iso: string;
+  qid: string | null;
+  bbox: [number, number, number, number];
+  label: [number, number];
+  area: number;
+  terrain: number;
+  coastal: boolean;
+  basin: number;
+  /** Decoded MultiPolygon coordinates: [polyIdx][ringIdx][ptIdx] = [lng, lat] */
+  polys: number[][][][];
 }
 
-export interface HistoricalCity {
+export interface SharedArc {
   id: number;
+  /** Left region ID (always >= 0) */
+  left: number;
+  /** Right region ID, or -1 if this arc is a coastline bordering water */
+  right: number;
+  isOpenOcean: boolean;
+  coords: [number, number][];
+}
+
+export interface CanalRecord {
+  id: number;
+  slug: string;
   name: string;
+  openEventId: number;
+  openDate: string;
+  openJdn: number;
   lat: number;
   lng: number;
-  isPort: boolean;
-  /** Ocean basin ID if isPort (0 = global ocean, -1 = landlocked) */
-  basin: number;
-  /** Importance rank 1 (world capital) .. 10 (local town) for progressive zoom label scaling */
+  waypoints: [number, number][];
+  widthKm: number;
+  wikipediaUrl: string;
+  landCuts: [number, number][];
+}
+
+export interface HistoricalEventV2 {
+  id: number;
+  date: string; // ISO 'YYYY-MM-DD'
+  jdn: number;
+  kind: string;
+  title: string;
+  summary: string;
+  wikipediaUrl: string;
+  wikidataQid: string | null;
+  confidence: "verified" | "bootstrapped";
+  canalId?: number;
+  /** Flat pairs [regionId, toPolityId, ...] where -1 = stateless */
+  transfers: number[];
+}
+
+export interface WorldCity {
+  id: number;
+  qid: string | null;
+  name: string;
+  wikipediaUrl: string;
+  regionId: number;
+  lat: number;
+  lng: number;
+  foundedJdn: number | null;
+  pop: number;
   rank: number;
-  /** Terrain difficulty multiplier at city location */
+  isPort: boolean;
+  basin: number;
   terrain: number;
-  /** Run-length encoded kingdom & enclave component ownership across all seasons */
-  runs: CityTimelineRun[];
+  /** Historical city renames: [startJdn, endJdnOrNull, historicalName] */
+  nameHistory?: [number, number | null, string][];
 }
 
-export interface TerritorySlice {
-  /** Unique slice ID */
-  id: number;
-  /** Sovereign kingdom ID */
-  kingdomId: string;
-  /** Display territory name */
-  territoryName: string;
-  /** Start tick (inclusive) */
-  startTick: number;
-  /** End tick (inclusive) */
-  endTick: number;
-  /** MultiPolygon coordinates: [polyIdx][ringIdx][ptIdx][lng, lat] */
-  rings: number[][][][];
-  /** Bounding box [minLng, minLat, maxLng, maxLat] */
-  bbox: [number, number, number, number];
-  /** Representative interior label point [lng, lat] and approximate angular span */
-  labelPt: [number, number];
-  areaDeg2: number;
-  /** Per-polygon metadata so individual enclaves can be framed/filtered */
-  polyMeta?: {
+export interface SeaNavDataset {
+  seaNodes: [number, number][];
+  seaNodeClearance?: number[];
+  /** [u, v, distKm, canalIdOrNull] */
+  seaEdges: [number, number, number, number | null][];
+  portLinks: Record<string, [number, number][]>;
+  portHarbors: Record<string, [number, number]>;
+}
+
+export interface RawTopologyBundle {
+  scale: number;
+  origin: [number, number];
+  regions: {
+    id: number;
+    slug: string;
+    name: string;
+    iso: string;
+    qid: string | null;
     bbox: [number, number, number, number];
-    labelPt: [number, number];
-    areaDeg2: number;
-    /** Internal land-only border polylines [lineIdx][ptIdx][lng, lat] (excludes coastline!) */
-    internalBorders?: number[][][];
+    label: [number, number];
+    area: number;
+    terrain: number;
+    coastal: boolean;
+    basin: number;
+    polys: number[][][];
   }[];
+  arcs: number[][];
+  arcMeta: number[];
+  adjacencies: number[];
 }
 
-export interface PhysicalLandPolygon {
-  id: number;
-  /** Start tick (0 normally, or 0..113 for pre-Panama-Canal isthmus plug) */
-  startTick: number;
-  endTick: number;
-  rings: number[][][][];
-  bbox: [number, number, number, number];
+export interface RawTimelineBundle {
+  baselineDate: string;
+  baselineJdn: number;
+  endDate: string;
+  endJdn: number;
+  regionCount: number;
+  baselineOwners: number[];
+  canals: CanalRecord[];
+  events: HistoricalEventV2[];
 }
 
-export interface PhysicalLandDataset {
-  lands: PhysicalLandPolygon[];
-  /** Smooth coastal foam band polygons right off the shoreline */
-  foamPolys: number[][][][];
-  /** Smooth concentric outer coastal ripple polylines [lineIdx][ptIdx][lng, lat] */
-  rippleLines: number[][][];
+export interface RawMetaBundle {
+  schemaVersion: number;
+  baselineDate: string;
+  baselineJdn: number;
+  endDate: string;
+  endJdn: number;
+  polities: Record<string, WorldPolity>;
+  cities: WorldCity[];
+  terrainGrid: number[];
+  seaNav: SeaNavDataset;
 }
 
 export interface CompactPathPoint {
   lat: number;
   lng: number;
-  tick: number;
+  jdn: number;
   medium: TravelMedium;
   pawnState?: PawnVisualState;
-  kingdomId: string;
+  polityId: number;
   cityId?: number;
   event?: string;
 }
@@ -123,13 +167,14 @@ export type ChronicleEventKind =
 export interface ChronicleEntry {
   kind?: ChronicleEventKind;
   text: string;
-  tick: number;
+  jdn: number;
   lat: number;
   lng: number;
   medium: TravelMedium;
   pawnState: PawnVisualState;
-  kingdomId: string;
+  polityId: number;
   cityId?: number;
+  eventTitle?: string;
 }
 
 export interface PlayerRoundSubmission {
@@ -140,6 +185,7 @@ export interface PlayerRoundSubmission {
   lockedIn: boolean;
   submittedAt: number;
   yearsElapsed: number;
+  daysElapsed: number;
   landKm: number;
   seaKm: number;
   totalPoints: number;
@@ -152,9 +198,10 @@ export interface RoundSpec {
   roundNumber: number; // 1, 2, 3
   startCityId: number;
   destCityId: number;
-  startTick: number;
+  startJdn: number;
   bestPath: {
     yearsElapsed: number;
+    daysElapsed: number;
     landKm: number;
     seaKm: number;
     totalPoints: number;

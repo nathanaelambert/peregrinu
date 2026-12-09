@@ -1,9 +1,21 @@
 ## Future Updates
 1. The client polls the room every 2s or so. This should be changed where the client establishes a websocket with the room instead.
+2. Pressing "Begin Solo Expedition" takes a surprisingly long time. 
 
-
-
-## 2026 Dec 08  - Major Interface Redesign
+## 2026 Dec 09 03:17 - Data Model Redesign and Time Date Update
+I am noting a lot of historical innacuracies. ![poland 1941](image-10.png). Why is poland not occupied in 1941? Why is luxembourg not occupied in 1917 ? Why is monaco part of France ? Why are the French colonies in Africa not split between Free France and Vichy France during WWII ? And those are just a few examples amongst many. This game must be historically accurate. And this is the kind of imprecisions that make it useless. We are going to implement a serious redesign. 
+1. Partition the world landmass once into ~4,000–5,000 non-overlapping named atomic regions (Admin-1 provinces + historical GIS splits for contested areas) sharing quantized TopoJSON arcs, dropping the client payload from ~25 MB to ~2–3 MB and eliminating coastline gaps, internal seams, and per-tick re-triangulation.
+2. Store all world data in a single-file SQLite database (`data/peregrinu.db`) compiled into static runtime bundles (`world-topology.json`, `world-timeline.json`, `world-meta.json`), paired with a local web map editor for clicking/painting regions onto events.
+3. Use exact ISO calendar dates (`YYYY-MM-DD` + Julian Day Number + precision) decoupled from game ticks, starting with 1789–present (bootstrapped from CShapes 2.0 + OpenHistoricalMap + Wikipedia/Wikidata, zero hardcoded occupation boxes) with schema ready to extend back to 0 AD and support stateless/unclaimed territory.
+4. Use a flat single-owner model where countries are unions of regions created, redrawn, and destroyed strictly by dated historical events transferring regions to the effective controlling polity.
+5. Model each historical polity as its own Wikidata/Wikipedia-rooted row (`polities`, keyed by QID) grouped by a shared `color_group_id` so successor regimes (e.g. Russian Empire → USSR → Russia) keep one consistent color while regime transitions remain real historical events.
+6. Root cities in Wikidata/Wikipedia pinned to `region_id` with `founded_date` and historical `city_names` (e.g. Constantinople → Istanbul), using rule-based selection and geometric open-ocean port detection (zero hardcoded city exceptions).
+7. Model maritime canals (Suez 1869-11-17, Panama 1914-08-15, etc.) as DB records linked to Wikipedia events that toggle affected land adjacencies and sea edges on their opening date.
+8. Enforce factual grounding with Wikidata QIDs, Wikipedia URLs, confidence tags (`verified` / `bootstrapped`), topological integrity checks, and an automated 100+ city-date historical assertion suite.
+9. Execute as a clean-slate cutover replacing `scripts/build_historical_data.py` and the legacy `borders.json` pipeline.
+10. Remove the timeline bar for now (to be replaced later by a History Book) and show the current calendar date (`14 Jun 1940`) cleanly in the HUD. Refine game time to 1-day resolution with exact fractional scoring (`daysElapsed / 365.25 * 1000` pts) and concise 1-day chronicle entries (`Paris, France`, `14 Jun 1940`, `14 Jun 1940: France → German Reich`).
+11. Replace the `+/-` settlement popover with a single button: `Settle to {date} ({historical_event_name})`, previewing the globe at `{date}` when entering Settle mode. Clicking immediately advances time to the next historical event affecting any border, territory, regime, or canal of the current country (plus Suez/Panama openings for seafaring countries) and updates the button to the following event; disable the button if no future events remain.
+12. A few issues to fix: paint the caspian sea blue. Make sure the ship cannot spawn incorectly: While in Myeik, The boat was spawned in the Gulf of Thailand instead of the Andaman Sea. Make sure The suez Canal and panama canal are openened and try navigate through to test. Populate the db with Suez canal and panama canal. 
 ## 2026 Dec 08 21:50 - Playwright
 1. Currently there are a lot of components. They are difficult to keep track of. Give them all a significant unique name (like "sail-hud-button" or "timeline-bar") so I can refer to the divs when using the dev tools. 
 2. From now one use playwright to test and visualize your changes if they affect visual elements. Look at the results.
@@ -19,6 +31,7 @@
 9. The animation during replay must be in sync with HUD display. 
 10. Some countries have names with "/". Example: "Russian Empire / USSR / Russia". This is not ok. The name displayed must always match the name of the country at that time. Example: "USSR" in 1949. "Russia" in 2015. The way to handle these countries is to use the same color for Russia and USSR. It is nontheless a change of coutry. Someone settling in Moscow through the fall of the soviet will have the event "Winter 1991: USSR → Russia".
 11. Entering within the radius of a city without changing operation mode (wander, sail, settle) should not be recorded as an event and should not appear in the chronicles of movements and should not be shown during replay as hud.
+12. ![animation rush](image-9.png). The animation is rushing. The HUD is still showing the arrival in Nouakchott at the time it was french but the land has already evolved to show that it's Mauritania. The event "Winter 1967: France → Mauritania" comes later. The map switch must wait to be syncked with the correct HUD event. 
 ## 2026 Dec 08 19:31 - Better Colors
 1. Assign each country to one color, fix it in the code. This must be consistent from one game to another where the same country uses always the same color. Diversify colors by varying saturation so no two countries that exist at the same time are the same color. 
 2. ![broken colors](image-5.png). Some countries look very bad at max zoom. The coastline and the country color should match, so I don't see the empty land underneath. This needs serious improvement. The smooth approximate shape is fine but needs to match. 

@@ -2,43 +2,38 @@
 
 import React, { useMemo } from "react";
 import { BookOpen, ExternalLink, Landmark, MapPin, X } from "lucide-react";
-import { getCountryColor } from "@/lib/countryColors";
-import { getKingdomDisplayName } from "@/lib/countryEras";
-import { cityStateAtTick, tickToDateInfo } from "@/lib/geography";
-import { WorldMetaData } from "@/lib/solver";
-import { HistoricalCity, KingdomMeta } from "@/lib/types";
+import {
+  formatAtlasDate,
+  formatShortAtlasDate,
+  getCityDisplayName,
+} from "@/lib/geography";
+import { WorldCity, WorldPolity } from "@/lib/types";
+import { WorldModel } from "@/lib/worldModel";
 
 interface CountryInfoPopupProps {
-  kingdom: KingdomMeta;
-  meta: WorldMetaData;
-  displayedTick: number;
-  onSelectCity: (city: HistoricalCity) => void;
-  onInspectTick: (tick: number) => void;
+  polity: WorldPolity;
+  world: WorldModel;
+  displayedJdn: number;
+  onSelectCity: (city: WorldCity) => void;
+  onInspectJdn: (jdn: number) => void;
   onClose: () => void;
 }
 
 export default function CountryInfoPopup({
-  kingdom,
-  meta,
-  displayedTick,
+  polity,
+  world,
+  displayedJdn,
   onSelectCity,
-  onInspectTick,
+  onInspectJdn,
   onClose,
 }: CountryInfoPopupProps) {
-  // Cities belonging to this country at the currently displayed tick
   const countryCities = useMemo(() => {
-    return meta.cities
-      .filter((c) => cityStateAtTick(c, displayedTick).k === kingdom.id)
-      .sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
-  }, [meta.cities, kingdom.id, displayedTick]);
+    return world.getPolityCitiesAt(polity.id, displayedJdn);
+  }, [world, polity.id, displayedJdn]);
 
-  // Historical events (wars, invasions, treaties, creation, disappearance) for this country
   const countryEvents = useMemo(() => {
-    return (kingdom.eventIds || [])
-      .map((eid) => meta.events[eid])
-      .filter(Boolean)
-      .sort((a, b) => a.tick - b.tick);
-  }, [kingdom.eventIds, meta.events]);
+    return world.getPolityEvents(polity.id);
+  }, [world, polity.id]);
 
   return (
     <div
@@ -53,15 +48,15 @@ export default function CountryInfoPopup({
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-[#7a644b] font-bold">
             <Landmark className="w-3.5 h-3.5 text-[#8b261d] shrink-0" />
-            <span>Sovereign Realm · {tickToDateInfo(displayedTick).label}</span>
+            <span>Sovereign Realm · {formatAtlasDate(displayedJdn)}</span>
           </div>
           <div className="flex items-center gap-2 mt-1">
             <span
               className="w-3.5 h-3.5 border border-[#23170e] shrink-0"
-              style={{ backgroundColor: getCountryColor(kingdom.id, kingdom.color) }}
+              style={{ backgroundColor: polity.color || "#8c7a5b" }}
             />
             <h3 className="font-serif-atlas text-2xl font-bold text-[#23170e] leading-tight truncate">
-              {getKingdomDisplayName(kingdom.id, displayedTick, kingdom.name)}
+              {polity.name}
             </h3>
           </div>
         </div>
@@ -81,12 +76,13 @@ export default function CountryInfoPopup({
         className="bg-[#faf5e8] border border-[#856b49]/60 p-3 mb-3"
       >
         <p className="text-xs text-[#23170e] leading-relaxed">
-          {kingdom.overview}
+          {polity.summary ||
+            `${polity.name} tracked across historical border revisions.`}
         </p>
-        {kingdom.wikipediaUrl && (
+        {polity.wikipediaUrl && (
           <a
             id="country-info-wiki-link"
-            href={kingdom.wikipediaUrl}
+            href={polity.wikipediaUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 mt-2 text-xs font-bold text-[#1f4b66] hover:underline"
@@ -99,18 +95,19 @@ export default function CountryInfoPopup({
       </div>
 
       {/* Lifespan Summary */}
-      {kingdom.lifespans && kingdom.lifespans.length > 0 && (
+      {polity.firstJdn !== null && polity.lastJdn !== null && (
         <div
           id="country-info-lifespan"
           className="text-[11px] text-[#574430] mb-2.5"
         >
           <span className="font-bold text-[#23170e]">Existence on Map: </span>
-          {kingdom.lifespans
-            .map(
-              ([s, e]) =>
-                `${tickToDateInfo(s).shortLabel} – ${tickToDateInfo(e).shortLabel}`
-            )
-            .join(", ")}
+          {formatShortAtlasDate(polity.firstJdn)} –{" "}
+          {formatShortAtlasDate(polity.lastJdn)}
+          {polity.qid && (
+            <span className="ml-2 font-mono text-[10px] text-[#7a644b]">
+              ({polity.qid})
+            </span>
+          )}
         </div>
       )}
 
@@ -123,9 +120,7 @@ export default function CountryInfoPopup({
         <div id="country-info-cities-section">
           <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-[#574430] font-bold mb-1.5">
             <span>
-              Cities in{" "}
-              {getKingdomDisplayName(kingdom.id, displayedTick, kingdom.name)} (
-              {countryCities.length})
+              Cities in {polity.name} ({countryCities.length})
             </span>
             <span className="text-[10px] font-normal italic lowercase text-[#7a644b]">
               click to inspect city
@@ -133,7 +128,7 @@ export default function CountryInfoPopup({
           </div>
           {countryCities.length === 0 ? (
             <div className="text-xs italic text-[#7a644b] py-1">
-              No mapped cities held in {tickToDateInfo(displayedTick).label}.
+              No mapped cities held on {formatAtlasDate(displayedJdn)}.
             </div>
           ) : (
             <div
@@ -150,7 +145,9 @@ export default function CountryInfoPopup({
                   className="flex items-center gap-1.5 px-2 py-1 bg-[#f6eed9] hover:bg-[#e3d0a4] border border-[#856b49]/55 text-left text-xs text-[#23170e] cursor-pointer truncate"
                 >
                   <MapPin className="w-3 h-3 text-[#23170e] shrink-0" />
-                  <span className="truncate font-medium">{c.name}</span>
+                  <span className="truncate font-medium">
+                    {getCityDisplayName(c, displayedJdn)}
+                  </span>
                   {c.isPort && (
                     <span className="ml-auto text-[9px] uppercase text-[#1f4b66] font-bold shrink-0">
                       Port
@@ -180,10 +177,10 @@ export default function CountryInfoPopup({
                     <button
                       id={`country-info-event-button-${ev.id}`}
                       type="button"
-                      onClick={() => onInspectTick(ev.tick)}
+                      onClick={() => onInspectJdn(ev.jdn)}
                       className="font-bold text-[#8b261d] hover:underline text-left cursor-pointer"
                     >
-                      {tickToDateInfo(ev.tick).label} — {ev.title}
+                      {formatAtlasDate(ev.jdn)} — {ev.title}
                     </button>
                     {ev.wikipediaUrl && (
                       <a

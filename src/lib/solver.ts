@@ -1,33 +1,21 @@
-import { getKingdomDisplayName } from "./countryEras";
 import {
-  cityStateAtTick,
+  daysToTimePoints,
+  daysToYears,
+  formatAtlasDate,
+  getCityDisplayName,
   haversineKm,
+  isoToJdn,
   landPointsPerKm,
-  pointInSlice,
-  tickToDateInfo,
-  TOTAL_TICKS,
 } from "./geography";
-import { MaritimeRouter, TerrainNavData } from "./seaRouter";
+import { MaritimeRouter } from "./seaRouter";
 import {
   ChronicleEntry,
   CompactPathPoint,
   GameMode,
-  HistoricalCity,
-  HistoricalEventRecord,
-  KingdomMeta,
-  PhysicalLandPolygon,
   RoundSpec,
-  TerritorySlice,
+  WorldCity,
 } from "./types";
-
-export interface WorldMetaData {
-  startYear: number;
-  endYear: number;
-  totalTicks: number;
-  kingdoms: Record<string, KingdomMeta>;
-  cities: HistoricalCity[];
-  events: HistoricalEventRecord[];
-}
+import { WorldModel } from "./worldModel";
 
 class MinHeap {
   private keys: number[] = [];
@@ -93,626 +81,266 @@ class MinHeap {
   }
 }
 
-function isPointInKingdomSlices(
-  lng: number,
-  lat: number,
-  activeSlices: TerritorySlice[]
-): boolean {
-  for (let i = 0; i < activeSlices.length; i++) {
-    if (pointInSlice(lng, lat, activeSlices[i])) return true;
-  }
-  return false;
-}
-
 /**
- * 16-neighbor (cardinal + diagonal + knight-move) Distance-Transform Interior A* +
- * Clearance-Aware Elastic & Chaikin Smoothing inside the authorized country shape!
- *
- * Guarantees the overland route:
- *   1. Travels strictly inside `kingdomId`'s active borders (never cuts across foreign countries or seas).
- *   2. Stays comfortably away from borders & coasts (medial-axis clearance penalty).
- *   3. Produces a natural, smooth C1 curve rather than rigid straight-line segments.
+ * Computes a smooth interior overland path between cities inside `polityId` at `jdn`
+ * using shortest-path search over the static atomic region adjacency graph + Chaikin
+ * smoothing strictly constrained to the authorized enclave regions!
  */
-function computeSmoothInteriorLandPath(
-  waypoints: HistoricalCity[],
-  tick: number,
-  kingdomId: string,
-  allSlices: TerritorySlice[],
-  mode: GameMode,
-  terrainGrid: number[]
+function computeSmoothRegionLandPath(
+  world: WorldModel,
+  waypoints: WorldCity[],
+  jdn: number,
+  polityId: number,
+  mode: GameMode
 ): { coords: [number, number][]; totalKm: number; totalPts: number } {
-  if (waypoints.length === 0) {
-    return { coords: [], totalKm: 0, totalPts: 0 };
-  }
+  if (waypoints.length === 0) return { coords: [], totalKm: 0, totalPts: 0 };
   if (waypoints.length === 1) {
-    return {
-      coords: [[waypoints[0].lat, waypoints[0].lng]],
-      totalKm: 0,
-      totalPts: 0,
-    };
+    return { coords: [[waypoints[0].lat, waypoints[0].lng]], totalKm: 0, totalPts: 0 };
   }
 
-  const activeSlices = allSlices.filter(
-    (s) =>
-      s.kingdomId === kingdomId && tick >= s.startTick && tick <= s.endTick
-  );
+  const owners = world.getOwnersAtJdn(jdn);
+  const canalCuts = world.getActiveCanalCutKeys(jdn);
+  const rawPts: [number, number][] = [[waypoints[0].lat, waypoints[0].lng]];
 
-  if (activeSlices.length === 0) {
-    const fallback: [number, number][] = waypoints.map((c) => [c.lat, c.lng]);
-    let km = 0;
-    for (let i = 0; i < waypoints.length - 1; i++) {
-      km += haversineKm(
-        waypoints[i].lat,
-        waypoints[i].lng,
-        waypoints[i + 1].lat,
-        waypoints[i + 1].lng
-      );
-    }
-    return { coords: fallback, totalKm: km, totalPts: km };
-  }
+  for (let wIdx = 0; wIdx < waypoints.length - 1; wIdx++) {
+    const uCity = waypoints[wIdx];
+    const vCity = waypoints[wIdx + 1];
+    const rStart = uCity.regionId;
+    const rGoal = vCity.regionId;
 
-  // Compute local bounding box around waypoints padded generously inside the kingdom's bbox
-  let wMinLng = 180;
-  let wMaxLng = -180;
-  let wMinLat = 90;
-  let wMaxLat = -90;
-  for (const c of waypoints) {
-    if (c.lng < wMinLng) wMinLng = c.lng;
-    if (c.lng > wMaxLng) wMaxLng = c.lng;
-    if (c.lat < wMinLat) wMinLat = c.lat;
-    if (c.lat > wMaxLat) wMaxLat = c.lat;
-  }
-
-  let kMinLng = 180;
-  let kMaxLng = -180;
-  let kMinLat = 90;
-  let kMaxLat = -90;
-  for (const s of activeSlices) {
-    if (s.bbox[0] < kMinLng) kMinLng = s.bbox[0];
-    if (s.bbox[2] > kMaxLng) kMaxLng = s.bbox[2];
-    if (s.bbox[1] < kMinLat) kMinLat = s.bbox[1];
-    if (s.bbox[3] > kMaxLat) kMaxLat = s.bbox[3];
-  }
-
-  const padDeg = Math.max(
-    4.5,
-    Math.hypot(wMaxLng - wMinLng, wMaxLat - wMinLat) * 0.45
-  );
-  const minLng = Math.max(kMinLng - 0.3, wMinLng - padDeg);
-  const maxLng = Math.min(kMaxLng + 0.3, wMaxLng + padDeg);
-  const minLat = Math.max(kMinLat - 0.3, wMinLat - padDeg);
-  const maxLat = Math.min(kMaxLat + 0.3, wMaxLat + padDeg);
-
-  const spanLng = Math.max(0.8, maxLng - minLng);
-  const spanLat = Math.max(0.8, maxLat - minLat);
-  const maxSpan = Math.max(spanLng, spanLat);
-  const stepDeg = Math.max(0.06, Math.min(0.42, maxSpan / 76));
-
-  const cols = Math.max(12, Math.min(96, Math.ceil(spanLng / stepDeg) + 1));
-  const rows = Math.max(12, Math.min(96, Math.ceil(spanLat / stepDeg) + 1));
-  const dLngCell = spanLng / Math.max(1, cols - 1);
-  const dLatCell = spanLat / Math.max(1, rows - 1);
-  const nCells = rows * cols;
-
-  const inside = new Uint8Array(nCells);
-  for (let r = 0; r < rows; r++) {
-    const lat = minLat + r * dLatCell;
-    for (let c = 0; c < cols; c++) {
-      const lng = minLng + c * dLngCell;
-      if (isPointInKingdomSlices(lng, lat, activeSlices)) {
-        inside[r * cols + c] = 1;
-      }
-    }
-  }
-
-  const toGridRC = (lat: number, lng: number): [number, number] => {
-    const r = Math.max(
-      0,
-      Math.min(rows - 1, Math.round((lat - minLat) / dLatCell))
-    );
-    const c = Math.max(
-      0,
-      Math.min(cols - 1, Math.round((lng - minLng) / dLngCell))
-    );
-    return [r, c];
-  };
-
-  // Ensure waypoint cells themselves are marked valid even on narrow coastal peninsulas
-  for (const wp of waypoints) {
-    const [wr, wc] = toGridRC(wp.lat, wp.lng);
-    for (let dr = -1; dr <= 1; dr++) {
-      for (let dc = -1; dc <= 1; dc++) {
-        const nr = wr + dr;
-        const nc = wc + dc;
-        if (nr >= 0 && nr < rows && nc >= 0 && nc < cols) {
-          if (dr === 0 && dc === 0) inside[nr * cols + nc] = 1;
-        }
-      }
-    }
-  }
-
-  // Exact 2-pass Chamfer Distance Transform to borders/coasts (`borderDist` in cell units * 3)
-  const INF_D = 30000;
-  const borderDist = new Int16Array(nCells);
-  for (let i = 0; i < nCells; i++) {
-    borderDist[i] = inside[i] ? INF_D : 0;
-  }
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const idx = r * cols + c;
-      if (!inside[idx]) continue;
-      let d = borderDist[idx];
-      if (r === 0 || r === rows - 1 || c === 0 || c === cols - 1) {
-        d = Math.min(d, 3);
-      }
-      if (r > 0) d = Math.min(d, borderDist[(r - 1) * cols + c] + 3);
-      if (c > 0) d = Math.min(d, borderDist[r * cols + (c - 1)] + 3);
-      if (r > 0 && c > 0)
-        d = Math.min(d, borderDist[(r - 1) * cols + (c - 1)] + 4);
-      if (r > 0 && c + 1 < cols)
-        d = Math.min(d, borderDist[(r - 1) * cols + (c + 1)] + 4);
-      borderDist[idx] = d;
-    }
-  }
-  for (let r = rows - 1; r >= 0; r--) {
-    for (let c = cols - 1; c >= 0; c--) {
-      const idx = r * cols + c;
-      if (!inside[idx]) continue;
-      let d = borderDist[idx];
-      if (r + 1 < rows) d = Math.min(d, borderDist[(r + 1) * cols + c] + 3);
-      if (c + 1 < cols) d = Math.min(d, borderDist[r * cols + (c + 1)] + 3);
-      if (r + 1 < rows && c + 1 < cols)
-        d = Math.min(d, borderDist[(r + 1) * cols + (c + 1)] + 4);
-      if (r + 1 < rows && c > 0)
-        d = Math.min(d, borderDist[(r + 1) * cols + (c - 1)] + 4);
-      borderDist[idx] = d;
-    }
-  }
-
-  // Find typical interior depth so clearance scale adapts to both wide countries (France/Russia) & narrow ones (Chile/Italy)
-  let maxDepth = 6;
-  for (let i = 0; i < nCells; i++) {
-    if (borderDist[i] > maxDepth && borderDist[i] < INF_D) {
-      maxDepth = borderDist[i];
-    }
-  }
-  const refDepth = Math.max(4.5, Math.min(21.0, maxDepth * 0.42));
-
-  // 16-connected neighborhood (cardinal, diagonal, and knight moves for smooth non-staircase angles!)
-  const MOVES: [number, number][] = [
-    [-1, 0], [1, 0], [0, -1], [0, 1],
-    [-1, -1], [-1, 1], [1, -1], [1, 1],
-    [-2, -1], [-2, 1], [2, -1], [2, 1],
-    [-1, -2], [1, -2], [-1, 2], [1, 2],
-  ];
-
-  const astarSegment = (
-    uCity: HistoricalCity,
-    vCity: HistoricalCity
-  ): [number, number][] => {
-    const [sr, sc] = toGridRC(uCity.lat, uCity.lng);
-    const [gr, gc] = toGridRC(vCity.lat, vCity.lng);
-    const startIdx = sr * cols + sc;
-    const goalIdx = gr * cols + gc;
-
-    if (startIdx === goalIdx) {
-      return [
-        [uCity.lat, uCity.lng],
-        [vCity.lat, vCity.lng],
-      ];
+    if (rStart === rGoal) {
+      rawPts.push([vCity.lat, vCity.lng]);
+      continue;
     }
 
-    const gScore = new Float64Array(nCells).fill(Infinity);
-    const parent = new Int32Array(nCells).fill(-1);
-    const closed = new Uint8Array(nCells);
+    // Dijkstra over region adjacency graph restricted to `polityId`
+    const dist = new Map<number, number>();
+    const prev = new Map<number, number>();
     const heap = new MinHeap();
+    dist.set(rStart, 0);
+    heap.push(rStart, 0);
+    let found = false;
 
-    gScore[startIdx] = 0;
-    heap.push(
-      startIdx,
-      haversineKm(uCity.lat, uCity.lng, vCity.lat, vCity.lng)
-    );
-
-    let reached = false;
     while (heap.size > 0) {
-      const top = heap.pop()!;
-      const curr = top.stateId;
-      if (closed[curr]) continue;
-      closed[curr] = 1;
-      if (curr === goalIdx) {
-        reached = true;
+      const item = heap.pop()!;
+      const u = item.stateId;
+      const d = item.cost;
+      if (d > (dist.get(u) ?? Infinity)) continue;
+      if (u === rGoal) {
+        found = true;
         break;
       }
-
-      const cr = (curr / cols) | 0;
-      const cc = curr % cols;
-      const curLat = minLat + cr * dLatCell;
-      const curLng = minLng + cc * dLngCell;
-      const baseG = gScore[curr];
-
-      for (let m = 0; m < MOVES.length; m++) {
-        const [dr, dc] = MOVES[m];
-        const nr = cr + dr;
-        const nc = cc + dc;
-        if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
-        const nIdx = nr * cols + nc;
-        if (!inside[nIdx] || closed[nIdx]) continue;
-
-        // For knight moves, ensure midpoint cells are also inside so we never hop across a thin border/river!
-        if (Math.abs(dr) === 2 || Math.abs(dc) === 2) {
-          const mr1 = cr + Math.trunc(dr / 2);
-          const mc1 = cc + Math.trunc(dc / 2);
-          const mr2 = nr - Math.trunc(dr / 2);
-          const mc2 = nc - Math.trunc(dc / 2);
-          if (!inside[mr1 * cols + mc1] || !inside[mr2 * cols + mc2]) continue;
-        }
-
-        const nLat = minLat + nr * dLatCell;
-        const nLng = minLng + nc * dLngCell;
-        const stepKm = haversineKm(curLat, curLng, nLat, nLng);
-        const tMult =
-          mode === "adventurer"
-            ? landPointsPerKm(mode, nLat, nLng, terrainGrid)
-            : 1.0;
-
-        // Strong medial-axis preference: penalize hugging borders so route stays well inside the country!
-        const clearancePenalty =
-          1.0 + 0.58 * Math.exp(-borderDist[nIdx] / refDepth);
-        const candG = baseG + stepKm * tMult * clearancePenalty;
-
-        if (candG < gScore[nIdx]) {
-          gScore[nIdx] = candG;
-          parent[nIdx] = curr;
-          const hKm = haversineKm(nLat, nLng, vCity.lat, vCity.lng);
-          heap.push(nIdx, candG + hKm * 0.98);
+      const nbrs = world.adjacencies.get(u);
+      if (!nbrs) continue;
+      for (let i = 0; i < nbrs.length; i++) {
+        const nb = nbrs[i];
+        if (owners[nb.to] !== polityId) continue;
+        const cutKey = u < nb.to ? `${u}:${nb.to}` : `${nb.to}:${u}`;
+        if (canalCuts.has(cutKey)) continue;
+        const rMeta = world.regions[nb.to];
+        const mult = mode === "adventurer" ? rMeta.terrain : 1.0;
+        const nd = d + nb.distKm * mult;
+        if (nd < (dist.get(nb.to) ?? Infinity)) {
+          dist.set(nb.to, nd);
+          prev.set(nb.to, u);
+          heap.push(nb.to, nd);
         }
       }
     }
 
-    if (!reached) {
-      return [
-        [uCity.lat, uCity.lng],
-        [vCity.lat, vCity.lng],
-      ];
-    }
-
-    const cells: number[] = [];
-    let cur = goalIdx;
-    while (cur !== -1) {
-      cells.push(cur);
-      cur = parent[cur];
-    }
-    cells.reverse();
-
-    const rawPts: [number, number][] = [[uCity.lat, uCity.lng]];
-    for (let i = 1; i < cells.length - 1; i++) {
-      const r = (cells[i] / cols) | 0;
-      const c = cells[i] % cols;
-      rawPts.push([minLat + r * dLatCell, minLng + c * dLngCell]);
+    if (found) {
+      const chain: number[] = [];
+      let cur: number | undefined = rGoal;
+      while (cur !== undefined && cur !== rStart) {
+        chain.push(cur);
+        cur = prev.get(cur);
+      }
+      chain.reverse();
+      // Emit intermediate region representative points (skipping goal, emit exact vCity instead)
+      for (let k = 0; k < chain.length - 1; k++) {
+        const reg = world.regions[chain[k]];
+        if (reg) rawPts.push([reg.label[1], reg.label[0]]);
+      }
     }
     rawPts.push([vCity.lat, vCity.lng]);
-    return rawPts;
-  };
-
-  // Stitch A* paths across all consecutive waypoints
-  const fullPts: [number, number][] = [[waypoints[0].lat, waypoints[0].lng]];
-  const pinnedIndices = new Set<number>([0]);
-
-  for (let w = 0; w < waypoints.length - 1; w++) {
-    const seg = astarSegment(waypoints[w], waypoints[w + 1]);
-    for (let k = 1; k < seg.length; k++) {
-      fullPts.push(seg[k]);
-    }
-    pinnedIndices.add(fullPts.length - 1);
   }
 
-  // Clearance-aware elastic Laplacian smoothing (keeps curve silky smooth & pushed away from borders!)
-  const isSegmentStrictlyInside = (
-    latA: number,
-    lngA: number,
-    latB: number,
-    lngB: number
-  ): boolean => {
-    const midLat = (latA + latB) * 0.5;
-    const midLng = (lngA + lngB) * 0.5;
-    return isPointInKingdomSlices(midLng, midLat, activeSlices);
-  };
-
-  let curPts = fullPts;
-  for (let iter = 0; iter < 12; iter++) {
-    const nextPts: [number, number][] = curPts.map((p) => [p[0], p[1]]);
-    for (let i = 1; i < curPts.length - 1; i++) {
-      if (pinnedIndices.has(i)) continue;
-      const prev = curPts[i - 1];
-      const cur = curPts[i];
-      const nxt = curPts[i + 1];
-
-      // Laplacian tension toward midpoint
-      let candLat = cur[0] * 0.4 + (prev[0] + nxt[0]) * 0.3;
-      let candLng = cur[1] * 0.4 + (prev[1] + nxt[1]) * 0.3;
-
-      // Gentle uphill nudge on borderDist so smoothing never pulls a curve into a concave border corner!
-      const [gr, gc] = toGridRC(candLat, candLng);
-      if (gr > 0 && gr + 1 < rows && gc > 0 && gc + 1 < cols) {
-        const dHere = borderDist[gr * cols + gc];
-        if (dHere < refDepth * 1.1) {
-          const gradLat =
-            borderDist[(gr + 1) * cols + gc] - borderDist[(gr - 1) * cols + gc];
-          const gradLng =
-            borderDist[gr * cols + (gc + 1)] - borderDist[gr * cols + (gc - 1)];
-          const gLen = Math.hypot(gradLat, gradLng);
-          if (gLen > 0) {
-            candLat += (gradLat / gLen) * dLatCell * 0.18;
-            candLng += (gradLng / gLen) * dLngCell * 0.18;
-          }
-        }
+  // Gentle Chaikin smoothing keeping every smoothed point strictly inside `polityId`
+  let pts = rawPts;
+  for (let pass = 0; pass < 2; pass++) {
+    if (pts.length <= 2) break;
+    const next: [number, number][] = [pts[0]];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [lat1, lng1] = pts[i];
+      const [lat2, lng2] = pts[i + 1];
+      const qLat = lat1 * 0.75 + lat2 * 0.25;
+      const qLng = lng1 * 0.75 + lng2 * 0.25;
+      const rLat = lat1 * 0.25 + lat2 * 0.75;
+      const rLng = lng1 * 0.25 + lng2 * 0.75;
+      const qRid = world.findRegionAt(qLng, qLat);
+      if (qRid >= 0 && owners[qRid] === polityId) {
+        next.push([qLat, qLng]);
+      } else {
+        next.push([lat1, lng1]);
       }
-
-      if (
-        isPointInKingdomSlices(candLng, candLat, activeSlices) &&
-        isSegmentStrictlyInside(prev[0], prev[1], candLat, candLng) &&
-        isSegmentStrictlyInside(candLat, candLng, nxt[0], nxt[1])
-      ) {
-        nextPts[i] = [candLat, candLng];
+      const rRid = world.findRegionAt(rLng, rLat);
+      if (rRid >= 0 && owners[rRid] === polityId) {
+        next.push([rLat, rLng]);
+      } else {
+        next.push([lat2, lng2]);
       }
     }
-    curPts = nextPts;
+    next.push(pts[pts.length - 1]);
+    pts = next;
   }
-
-  // Final Chaikin corner-polishing pass (preserving start/end and interior validity)
-  if (curPts.length >= 3) {
-    const polished: [number, number][] = [curPts[0]];
-    for (let i = 0; i < curPts.length - 1; i++) {
-      const a = curPts[i];
-      const b = curPts[i + 1];
-      const q: [number, number] = [
-        0.75 * a[0] + 0.25 * b[0],
-        0.75 * a[1] + 0.25 * b[1],
-      ];
-      const r: [number, number] = [
-        0.25 * a[0] + 0.75 * b[0],
-        0.25 * a[1] + 0.75 * b[1],
-      ];
-      if (
-        i > 0 &&
-        isPointInKingdomSlices(q[1], q[0], activeSlices) &&
-        isSegmentStrictlyInside(polished[polished.length - 1][0], polished[polished.length - 1][1], q[0], q[1])
-      ) {
-        polished.push(q);
-      }
-      if (
-        i < curPts.length - 2 &&
-        isPointInKingdomSlices(r[1], r[0], activeSlices) &&
-        isSegmentStrictlyInside(polished[polished.length - 1][0], polished[polished.length - 1][1], r[0], r[1])
-      ) {
-        polished.push(r);
-      }
-    }
-    polished.push(curPts[curPts.length - 1]);
-    curPts = polished;
-  }
-
-  // Decimate tiny redundant points (< 18 km apart) while preserving smooth curvature
-  const cleanCoords: [number, number][] = [curPts[0]];
-  for (let i = 1; i < curPts.length - 1; i++) {
-    const prev = cleanCoords[cleanCoords.length - 1];
-    if (haversineKm(prev[0], prev[1], curPts[i][0], curPts[i][1]) >= 22) {
-      cleanCoords.push([
-        Number(curPts[i][0].toFixed(4)),
-        Number(curPts[i][1].toFixed(4)),
-      ]);
-    }
-  }
-  cleanCoords.push([
-    Number(curPts[curPts.length - 1][0].toFixed(4)),
-    Number(curPts[curPts.length - 1][1].toFixed(4)),
-  ]);
 
   let totalKm = 0;
   let totalPts = 0;
-  for (let i = 0; i < cleanCoords.length - 1; i++) {
-    const [lat1, lng1] = cleanCoords[i];
-    const [lat2, lng2] = cleanCoords[i + 1];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [lat1, lng1] = pts[i];
+    const [lat2, lng2] = pts[i + 1];
     const segKm = haversineKm(lat1, lng1, lat2, lng2);
     const mult =
       mode === "adventurer"
-        ? landPointsPerKm(mode, (lat1 + lat2) * 0.5, (lng1 + lng2) * 0.5, terrainGrid)
+        ? landPointsPerKm(mode, (lat1 + lat2) * 0.5, (lng1 + lng2) * 0.5, world.terrainGrid)
         : 1.0;
     totalKm += segKm;
     totalPts += segKm * mult;
   }
 
-  return { coords: cleanCoords, totalKm, totalPts };
+  return { coords: pts, totalKm, totalPts };
 }
 
 export class SpaceTimeSolver {
-  private meta: WorldMetaData;
-  private nav: TerrainNavData;
-  private slices: TerritorySlice[];
-  private slicesByKingdom: Map<string, TerritorySlice[]>;
-  private chordClearCache: Map<string, boolean> = new Map();
+  public readonly world: WorldModel;
   private seaRouter: MaritimeRouter;
-  private allEpochTicks: number[];
+  private allEventJdns: number[];
   private spatialLandCandidates: { to: number; distKm: number }[][];
+  private enclaveCompCache = new Map<number, Int32Array>();
 
-  constructor(
-    meta: WorldMetaData,
-    nav: TerrainNavData,
-    slices: TerritorySlice[] = [],
-    lands: PhysicalLandPolygon[] = []
-  ) {
-    this.meta = meta;
-    this.nav = nav;
-    this.slices = slices;
-    this.slicesByKingdom = new Map();
-    for (let i = 0; i < slices.length; i++) {
-      const s = slices[i];
-      let arr = this.slicesByKingdom.get(s.kingdomId);
-      if (!arr) {
-        arr = [];
-        this.slicesByKingdom.set(s.kingdomId, arr);
-      }
-      arr.push(s);
+  constructor(world: WorldModel) {
+    this.world = world;
+    this.seaRouter = new MaritimeRouter(world);
+
+    const jdnSet = new Set<number>([world.baselineJdn]);
+    for (const ev of world.events) {
+      jdnSet.add(ev.jdn);
     }
-    this.seaRouter = new MaritimeRouter(nav, lands);
+    this.allEventJdns = Array.from(jdnSet).sort((a, b) => a - b);
 
-    const tickSet = new Set<number>([0]);
-    for (const c of meta.cities) {
-      for (const r of c.runs) {
-        tickSet.add(r.s);
-      }
-    }
-    this.allEpochTicks = Array.from(tickSet).sort((a, b) => a - b);
-
-    const n = meta.cities.length;
+    const n = world.cities.length;
     this.spatialLandCandidates = Array.from({ length: n }, () => []);
     for (let i = 0; i < n; i++) {
-      const ci = meta.cities[i];
+      const ci = world.cities[i];
       const near: { to: number; distKm: number }[] = [];
       for (let j = 0; j < n; j++) {
         if (i === j) continue;
-        const cj = meta.cities[j];
+        const cj = world.cities[j];
         const dKm = haversineKm(ci.lat, ci.lng, cj.lat, cj.lng);
         if (dKm <= 2200) {
           near.push({ to: j, distKm: dKm });
         }
       }
       near.sort((a, b) => a.distKm - b.distKm);
-      this.spatialLandCandidates[i] = near.slice(0, 18);
+      this.spatialLandCandidates[i] = near.slice(0, 16);
     }
   }
 
-  private isChordInsideKingdom(
-    u: HistoricalCity,
-    v: HistoricalCity,
-    tick: number,
-    kingdomId: string
-  ): boolean {
-    if (this.slices.length === 0) return true;
-    const kSlices = this.slicesByKingdom.get(kingdomId);
-    if (!kSlices || kSlices.length === 0) return false;
+  /** Precomputes connected land enclave component ID per atomic region at `jdn` (~1ms, cached!) */
+  private getRegionComponentsAt(jdn: number): Int32Array {
+    const cached = this.enclaveCompCache.get(jdn);
+    if (cached) return cached;
 
-    const a = u.id < v.id ? u.id : v.id;
-    const b = u.id < v.id ? v.id : u.id;
-    const cacheKey = `${a}:${b}:${kingdomId}:${tick}`;
-    const cached = this.chordClearCache.get(cacheKey);
-    if (cached !== undefined) return cached;
+    const nReg = this.world.regions.length;
+    const owners = this.world.getOwnersAtJdn(jdn);
+    const cuts = this.world.getActiveCanalCutKeys(jdn);
+    const comp = new Int32Array(nReg).fill(-1);
+    let nextComp = 0;
+    const queue = new Int32Array(nReg);
 
-    const samples = [0.2, 0.4, 0.6, 0.8];
-    let result = true;
-    for (const f of samples) {
-      const lat = u.lat + (v.lat - u.lat) * f;
-      const lng = u.lng + (v.lng - u.lng) * f;
-      let ok = false;
-      for (let i = 0; i < kSlices.length; i++) {
-        const s = kSlices[i];
-        if (
-          tick >= s.startTick &&
-          tick <= s.endTick &&
-          pointInSlice(lng, lat, s)
-        ) {
-          ok = true;
-          break;
+    for (let r = 0; r < nReg; r++) {
+      const pid = owners[r];
+      if (pid < 0 || comp[r] !== -1) continue;
+      const cid = nextComp++;
+      comp[r] = cid;
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = r;
+      while (head < tail) {
+        const u = queue[head++];
+        const nbrs = this.world.adjacencies.get(u);
+        if (!nbrs) continue;
+        for (let i = 0; i < nbrs.length; i++) {
+          const v = nbrs[i].to;
+          if (comp[v] !== -1 || owners[v] !== pid) continue;
+          const ck = u < v ? `${u}:${v}` : `${v}:${u}`;
+          if (cuts.has(ck)) continue;
+          comp[v] = cid;
+          queue[tail++] = v;
         }
       }
-      if (!ok) {
-        result = false;
-        break;
-      }
     }
-    if (this.chordClearCache.size > 200000) {
-      this.chordClearCache.clear();
-    }
-    this.chordClearCache.set(cacheKey, result);
-    return result;
-  }
 
-  private computeLandEdgeCost(
-    u: HistoricalCity,
-    v: HistoricalCity,
-    rawDistKm: number,
-    mode: GameMode,
-    tick: number,
-    kingdomId: string
-  ): { landKm: number; pts: number } {
-    const chordClear = this.isChordInsideKingdom(u, v, tick, kingdomId);
-    // Natural interior tortuosity + penalty if direct chord crosses a concave bay/border
-    const tortuosity = chordClear ? 1.12 : 1.52;
-    const landKm = rawDistKm * tortuosity;
-    if (mode !== "adventurer") {
-      return { landKm, pts: landKm };
+    if (this.enclaveCompCache.size > 400) {
+      this.enclaveCompCache.clear();
     }
-    let multSum = 0;
-    const samples = 4;
-    for (let s = 0; s <= samples; s++) {
-      const frac = s / samples;
-      const lat = u.lat + (v.lat - u.lat) * frac;
-      const lng = u.lng + (v.lng - u.lng) * frac;
-      multSum += landPointsPerKm(mode, lat, lng, this.nav.terrainGrid);
-    }
-    const avgMult = multSum / (samples + 1);
-    return { landKm, pts: landKm * avgMult };
+    this.enclaveCompCache.set(jdn, comp);
+    return comp;
   }
 
   public solve(
     startCityId: number,
     destCityId: number,
-    startTick: number,
+    startJdn: number,
     mode: GameMode,
-    maxYearsHorizon = 85
+    maxYearsHorizon = 80
   ): RoundSpec["bestPath"] | null {
-    const cities = this.meta.cities;
+    const cities = this.world.cities;
     const nCities = cities.length;
-    const maxTick = Math.min(
-      TOTAL_TICKS - 1,
-      startTick + maxYearsHorizon * 4
+    const maxJdn = Math.min(
+      this.world.endJdn,
+      startJdn + Math.round(maxYearsHorizon * 365.25)
     );
 
-    const ticks: number[] = [startTick];
-    for (const t of this.allEpochTicks) {
-      if (t > startTick && t <= maxTick) {
-        ticks.push(t);
-      }
+    const jdns: number[] = [startJdn];
+    for (const j of this.allEventJdns) {
+      if (j > startJdn && j <= maxJdn) jdns.push(j);
     }
-    const nTicks = ticks.length;
-    const totalStates = nTicks * nCities;
+    const nT = jdns.length;
+    const totalStates = nT * nCities;
 
     const dist = new Float64Array(totalStates).fill(Infinity);
     const prevState = new Int32Array(totalStates).fill(-1);
-    const prevAction = new Uint8Array(totalStates);
+    const prevAction = new Uint8Array(totalStates); // 1=wait, 2=land, 3=sea
     const prevKm = new Float32Array(totalStates);
 
-    const portsByTickKingdom: (Map<string, HistoricalCity[]> | null)[] =
-      new Array(nTicks).fill(null);
+    const portsByTimePolity: (Map<number, WorldCity[]> | null)[] = new Array(nT).fill(null);
 
-    const getPortsForKingdom = (
-      tIdx: number,
-      kingdomId: string
-    ): HistoricalCity[] => {
-      let map = portsByTickKingdom[tIdx];
+    const getPortsForPolity = (tIdx: number, polityId: number): WorldCity[] => {
+      let map = portsByTimePolity[tIdx];
       if (!map) {
         map = new Map();
-        const t = ticks[tIdx];
+        const owners = this.world.getOwnersAtJdn(jdns[tIdx]);
         for (let cid = 0; cid < nCities; cid++) {
           const c = cities[cid];
           if (!c.isPort) continue;
-          const st = cityStateAtTick(c, t);
-          let arr = map.get(st.k);
+          const pid = owners[c.regionId];
+          if (pid < 0) continue;
+          let arr = map.get(pid);
           if (!arr) {
             arr = [];
-            map.set(st.k, arr);
+            map.set(pid, arr);
           }
           arr.push(c);
         }
-        portsByTickKingdom[tIdx] = map;
+        portsByTimePolity[tIdx] = map;
       }
-      return map.get(kingdomId) || [];
+      return map.get(polityId) || [];
     };
 
     const heap = new MinHeap();
-    const startState = startCityId;
-    dist[startState] = 0;
-    heap.push(startState, 0);
+    dist[startCityId] = 0;
+    heap.push(startCityId, 0);
 
     let goalState = -1;
 
@@ -728,14 +356,16 @@ export class SpaceTimeSolver {
         break;
       }
       const tIdx = (s / nCities) | 0;
-      const curTick = ticks[tIdx];
+      const curJdn = jdns[tIdx];
       const uCity = cities[uId];
-      const uSt = cityStateAtTick(uCity, curTick);
+      const owners = this.world.getOwnersAtJdn(curJdn);
+      const uPid = owners[uCity.regionId];
+      if (uPid < 0) continue;
 
-      // 1. Wait / Settle
-      if (tIdx + 1 < nTicks) {
-        const nextTick = ticks[tIdx + 1];
-        const waitPts = (nextTick - curTick) * 250.0;
+      // 1. Settle to next event date
+      if (tIdx + 1 < nT) {
+        const nextJdn = jdns[tIdx + 1];
+        const waitPts = daysToTimePoints(nextJdn - curJdn);
         const ns = (tIdx + 1) * nCities + uId;
         const nd = d + waitPts;
         if (nd < dist[ns]) {
@@ -747,21 +377,20 @@ export class SpaceTimeSolver {
         }
       }
 
-      // 2. Overland inside same kingdom & same connected enclave component
+      // 2. Overland inside same polity & same connected land enclave component
+      const comps = this.getRegionComponentsAt(curJdn);
+      const uComp = comps[uCity.regionId];
       const landCands = this.spatialLandCandidates[uId];
       for (let i = 0; i < landCands.length; i++) {
         const edge = landCands[i];
         const vCity = cities[edge.to];
-        const vSt = cityStateAtTick(vCity, curTick);
-        if (vSt.k === uSt.k && vSt.p === uSt.p) {
-          const { landKm, pts } = this.computeLandEdgeCost(
-            uCity,
-            vCity,
-            edge.distKm,
-            mode,
-            curTick,
-            uSt.k
-          );
+        if (owners[vCity.regionId] === uPid && comps[vCity.regionId] === uComp) {
+          const landKm = edge.distKm * 1.15;
+          const mult =
+            mode === "adventurer"
+              ? (uCity.terrain + vCity.terrain) * 0.5
+              : 1.0;
+          const pts = landKm * mult;
           const ns = tIdx * nCities + edge.to;
           const nd = d + pts;
           if (nd < dist[ns]) {
@@ -774,18 +403,13 @@ export class SpaceTimeSolver {
         }
       }
 
-      // 3. Sea voyage between portuar cities of uSt.k
+      // 3. Sea voyage between open-ocean ports of uPid
       if (uCity.isPort) {
-        const kingdomPorts = getPortsForKingdom(tIdx, uSt.k);
-        for (let i = 0; i < kingdomPorts.length; i++) {
-          const vPort = kingdomPorts[i];
+        const polityPorts = getPortsForPolity(tIdx, uPid);
+        for (let i = 0; i < polityPorts.length; i++) {
+          const vPort = polityPorts[i];
           if (vPort.id === uId) continue;
-          const seaCost = this.seaRouter.computeCostOnly(
-            uCity,
-            vPort,
-            mode,
-            curTick
-          );
+          const seaCost = this.seaRouter.computeCostOnly(uCity, vPort, mode, curJdn);
           if (!seaCost) continue;
           const ns = tIdx * nCities + vPort.id;
           const nd = d + seaCost.totalPoints;
@@ -802,24 +426,20 @@ export class SpaceTimeSolver {
 
     if (goalState === -1) return null;
 
+    // Reconstruct path
     const chain: {
-      state: number;
       cityId: number;
-      tIdx: number;
-      tick: number;
+      jdn: number;
       actionFromPrev: number;
       kmFromPrev: number;
     }[] = [];
-
     let cur = goalState;
     while (cur !== -1) {
-      const cId = cur % nCities;
-      const ti = (cur / nCities) | 0;
+      const cid = cur % nCities;
+      const tIdx = (cur / nCities) | 0;
       chain.push({
-        state: cur,
-        cityId: cId,
-        tIdx: ti,
-        tick: ticks[ti],
+        cityId: cid,
+        jdn: jdns[tIdx],
         actionFromPrev: prevAction[cur],
         kmFromPrev: prevKm[cur],
       });
@@ -827,46 +447,43 @@ export class SpaceTimeSolver {
     }
     chain.reverse();
 
+    const firstCity = cities[chain[0].cityId];
+    const firstPid = this.world.getCityOwnerAt(firstCity.id, chain[0].jdn);
+    const firstPolityName = this.world.polities[firstPid]?.name || "Territory";
+    const firstLabel = `${getCityDisplayName(firstCity, chain[0].jdn)}, ${firstPolityName}`;
+
+    const path: CompactPathPoint[] = [
+      {
+        lat: firstCity.lat,
+        lng: firstCity.lng,
+        jdn: chain[0].jdn,
+        medium: "land",
+        pawnState: "stagecoach",
+        polityId: firstPid,
+        cityId: firstCity.id,
+        event: firstLabel,
+      },
+    ];
+    const summarySteps: string[] = [firstLabel];
+    const chronicle: ChronicleEntry[] = [
+      {
+        kind: "arrival",
+        text: firstLabel,
+        jdn: chain[0].jdn,
+        lat: firstCity.lat,
+        lng: firstCity.lng,
+        medium: "land",
+        pawnState: "stagecoach",
+        polityId: firstPid,
+        cityId: firstCity.id,
+      },
+    ];
+
+    const daysElapsed = chain[chain.length - 1].jdn - chain[0].jdn;
+    const yearsElapsed = daysToYears(daysElapsed);
     let landKm = 0;
     let seaKm = 0;
-    const endTick = chain[chain.length - 1].tick;
-    const yearsElapsed = (endTick - startTick) * 0.25;
-    let exactTotalPts = yearsElapsed * 1000.0;
-
-    const path: CompactPathPoint[] = [];
-    const summarySteps: string[] = [];
-    const chronicle: ChronicleEntry[] = [];
-
-    const firstCity = cities[chain[0].cityId];
-    const firstK = cityStateAtTick(firstCity, startTick).k;
-    const firstKName = getKingdomDisplayName(
-      firstK,
-      startTick,
-      this.meta.kingdoms[firstK]?.name
-    );
-    const startText = `${firstCity.name}, ${firstKName}`;
-    path.push({
-      lat: firstCity.lat,
-      lng: firstCity.lng,
-      tick: startTick,
-      medium: "land",
-      pawnState: "stagecoach",
-      kingdomId: firstK,
-      cityId: firstCity.id,
-      event: startText,
-    });
-    summarySteps.push(startText);
-    chronicle.push({
-      kind: "arrival",
-      text: startText,
-      tick: startTick,
-      lat: firstCity.lat,
-      lng: firstCity.lng,
-      medium: "land",
-      pawnState: "stagecoach",
-      kingdomId: firstK,
-      cityId: firstCity.id,
-    });
+    let exactTotalPts = daysToTimePoints(daysElapsed);
 
     let idx = 1;
     while (idx < chain.length) {
@@ -883,152 +500,121 @@ export class SpaceTimeSolver {
         }
         const finalWait = chain[waitEndIdx];
         const wCity = cities[step.cityId];
-        const kBefore = cityStateAtTick(wCity, prev.tick).k;
-        const kAfter = cityStateAtTick(wCity, finalWait.tick).k;
-        const kbName = getKingdomDisplayName(
-          kBefore,
-          prev.tick,
-          this.meta.kingdoms[kBefore]?.name
-        );
-        const kaName = getKingdomDisplayName(
-          kAfter,
-          finalWait.tick,
-          this.meta.kingdoms[kAfter]?.name
-        );
-        const endDate = tickToDateInfo(finalWait.tick);
-        const settleEndText = `${endDate.seasonName} ${endDate.year}`;
-        const countryChanged = kbName !== kaName;
-        const mergedText = countryChanged
-          ? `${settleEndText}: ${kbName} → ${kaName}`
-          : settleEndText;
+        const pBefore = this.world.getCityOwnerAt(wCity.id, prev.jdn);
+        const pAfter = this.world.getCityOwnerAt(wCity.id, finalWait.jdn);
+        const pbName = this.world.polities[pBefore]?.name || "Territory";
+        const paName = this.world.polities[pAfter]?.name || "Territory";
+        const endDateLabel = formatAtlasDate(finalWait.jdn);
+        const changed = pBefore !== pAfter && pbName !== paName;
+        const mergedText = changed
+          ? `${endDateLabel}: ${pbName} → ${paName}`
+          : endDateLabel;
 
         path.push({
           lat: wCity.lat,
           lng: wCity.lng,
-          tick: finalWait.tick,
+          jdn: finalWait.jdn,
           medium: "land",
           pawnState: "house",
-          kingdomId: kAfter,
+          polityId: pAfter,
           cityId: wCity.id,
           event: mergedText,
         });
         summarySteps.push(mergedText);
         chronicle.push({
-          kind: countryChanged ? "country_switch" : "settlement_end",
+          kind: changed ? "country_switch" : "settlement_end",
           text: mergedText,
-          tick: finalWait.tick,
+          jdn: finalWait.jdn,
           lat: wCity.lat,
           lng: wCity.lng,
           medium: "land",
           pawnState: "house",
-          kingdomId: kAfter,
+          polityId: pAfter,
           cityId: wCity.id,
         });
         idx = waitEndIdx + 1;
       } else if (step.actionFromPrev === 2) {
-        // Merge consecutive overland hops at the same tick into a smooth interior route!
         let landEndIdx = idx;
         while (
           landEndIdx + 1 < chain.length &&
           chain[landEndIdx + 1].actionFromPrev === 2 &&
-          chain[landEndIdx + 1].tick === step.tick
+          chain[landEndIdx + 1].jdn === step.jdn
         ) {
           landEndIdx++;
         }
-
-        const wpCities: HistoricalCity[] = [cities[prev.cityId]];
+        const wpCities: WorldCity[] = [cities[prev.cityId]];
         for (let k = idx; k <= landEndIdx; k++) {
           wpCities.push(cities[chain[k].cityId]);
         }
         const destLandCity = wpCities[wpCities.length - 1];
-        const kId = cityStateAtTick(destLandCity, step.tick).k;
-
-        const smoothLand = computeSmoothInteriorLandPath(
+        const pid = this.world.getCityOwnerAt(destLandCity.id, step.jdn);
+        const smoothLand = computeSmoothRegionLandPath(
+          this.world,
           wpCities,
-          step.tick,
-          kId,
-          this.slices,
-          mode,
-          this.nav.terrainGrid
+          step.jdn,
+          pid,
+          mode
         );
-
         landKm += smoothLand.totalKm;
         exactTotalPts += smoothLand.totalPts;
 
-        const destLandKName = getKingdomDisplayName(
-          kId,
-          step.tick,
-          this.meta.kingdoms[kId]?.name
-        );
-        const arrivalText = `${destLandCity.name}, ${destLandKName}`;
+        const pName = this.world.polities[pid]?.name || "Territory";
+        const arrivalText = `${getCityDisplayName(destLandCity, step.jdn)}, ${pName}`;
         for (let c = 1; c < smoothLand.coords.length; c++) {
           const [lat, lng] = smoothLand.coords[c];
           const isLast = c === smoothLand.coords.length - 1;
           path.push({
             lat,
             lng,
-            tick: step.tick,
+            jdn: step.jdn,
             medium: "land",
             pawnState: "stagecoach",
-            kingdomId: kId,
+            polityId: pid,
             cityId: isLast ? destLandCity.id : undefined,
             event: isLast ? arrivalText : undefined,
           });
         }
-
         summarySteps.push(arrivalText);
         chronicle.push({
           kind: "arrival",
           text: arrivalText,
-          tick: step.tick,
+          jdn: step.jdn,
           lat: destLandCity.lat,
           lng: destLandCity.lng,
           medium: "land",
           pawnState: "stagecoach",
-          kingdomId: kId,
+          polityId: pid,
           cityId: destLandCity.id,
         });
         idx = landEndIdx + 1;
       } else if (step.actionFromPrev === 3) {
         const uCity = cities[prev.cityId];
         const vCity = cities[step.cityId];
-        const kId = cityStateAtTick(vCity, step.tick).k;
-        const kName = getKingdomDisplayName(
-          kId,
-          step.tick,
-          this.meta.kingdoms[kId]?.name
-        );
-
-        const route = this.seaRouter.computeRoute(
-          uCity,
-          vCity,
-          mode,
-          step.tick
-        );
+        const pid = this.world.getCityOwnerAt(vCity.id, step.jdn);
+        const pName = this.world.polities[pid]?.name || "Territory";
+        const route = this.seaRouter.computeRoute(uCity, vCity, mode, step.jdn);
         const legKm = route ? route.totalKm : step.kmFromPrev;
         const legPts = route ? route.totalPoints : step.kmFromPrev * 0.12;
         seaKm += legKm;
         exactTotalPts += legPts;
 
+        const arrivalText = `${getCityDisplayName(vCity, step.jdn)}, ${pName}`;
         if (route && route.coords.length >= 2) {
           const [hALat, hALng] = route.coords[0];
           const [hBLat, hBLng] = route.coords[route.coords.length - 1];
           const startTransferKm = haversineKm(uCity.lat, uCity.lng, hALat, hALng);
           const endTransferKm = haversineKm(hBLat, hBLng, vCity.lat, vCity.lng);
 
-          // Overland approach from inland departure city to harbor water point (stagecoach, NOT boat!)
           if (startTransferKm > 2) {
             path.push({
               lat: Number(hALat.toFixed(4)),
               lng: Number(hALng.toFixed(4)),
-              tick: step.tick,
+              jdn: step.jdn,
               medium: "land",
               pawnState: "stagecoach",
-              kingdomId: cityStateAtTick(uCity, step.tick).k,
+              polityId: this.world.getCityOwnerAt(uCity.id, step.jdn),
             });
           }
-
-          // Strictly waterborne voyage between harbor water points
           for (let c = 1; c < route.coords.length; c++) {
             const [lat, lng] = route.coords[c];
             const isLastWater = c === route.coords.length - 1;
@@ -1036,51 +622,49 @@ export class SpaceTimeSolver {
             path.push({
               lat: Number(lat.toFixed(4)),
               lng: Number(lng.toFixed(4)),
-              tick: step.tick,
+              jdn: step.jdn,
               medium: "sea",
               pawnState: "boat",
-              kingdomId: kId,
+              polityId: pid,
               cityId: finishesAtHarbor ? vCity.id : undefined,
-              event: finishesAtHarbor ? `${vCity.name}, ${kName}` : undefined,
+              event: finishesAtHarbor ? arrivalText : undefined,
             });
           }
-
-          // Overland transfer from arrival harbor water point to inland destination city (stagecoach, NOT boat!)
           if (endTransferKm > 2) {
             path.push({
               lat: Number(vCity.lat.toFixed(4)),
               lng: Number(vCity.lng.toFixed(4)),
-              tick: step.tick,
+              jdn: step.jdn,
               medium: "land",
               pawnState: "stagecoach",
-              kingdomId: kId,
+              polityId: pid,
               cityId: vCity.id,
-              event: `${vCity.name}, ${kName}`,
+              event: arrivalText,
             });
           }
         } else {
           path.push({
             lat: vCity.lat,
             lng: vCity.lng,
-            tick: step.tick,
+            jdn: step.jdn,
             medium: "sea",
             pawnState: "boat",
-            kingdomId: kId,
+            polityId: pid,
             cityId: vCity.id,
+            event: arrivalText,
           });
         }
 
-        const seaArrivalText = `${vCity.name}, ${kName}`;
-        summarySteps.push(seaArrivalText);
+        summarySteps.push(arrivalText);
         chronicle.push({
           kind: "arrival",
-          text: seaArrivalText,
-          tick: step.tick,
+          text: arrivalText,
+          jdn: step.jdn,
           lat: vCity.lat,
           lng: vCity.lng,
           medium: "sea",
           pawnState: "boat",
-          kingdomId: kId,
+          polityId: pid,
           cityId: vCity.id,
         });
         idx++;
@@ -1091,6 +675,7 @@ export class SpaceTimeSolver {
 
     return {
       yearsElapsed: Number(yearsElapsed.toFixed(2)),
+      daysElapsed,
       landKm: Math.round(landKm),
       seaKm: Math.round(seaKm),
       totalPoints: Math.round(exactTotalPts),
@@ -1101,63 +686,53 @@ export class SpaceTimeSolver {
   }
 
   public generateRounds(count: number, mode: GameMode): RoundSpec[] {
-    const cities = this.meta.cities;
+    const cities = this.world.cities;
     const rounds: RoundSpec[] = [];
 
+    // Rich historical windows across 1815..1990 (pre-WWI, Interwar/WWII, Cold War/Decolonization)
     const eraWindows: [number, number][] = [
-      [(1904 - 1886) * 4, (1918 - 1886) * 4],
-      [(1936 - 1886) * 4, (1961 - 1886) * 4],
-      [(1945 - 1886) * 4, (1990 - 1886) * 4],
+      [isoToJdn("1900-01-01"), isoToJdn("1916-01-01")],
+      [isoToJdn("1936-01-01"), isoToJdn("1958-01-01")],
+      [isoToJdn("1946-01-01"), isoToJdn("1990-01-01")],
     ];
 
     const usedCityIds = new Set<number>();
 
     for (let r = 0; r < count; r++) {
-      const [minTick, maxTick] = eraWindows[r % eraWindows.length];
+      const [minJdn, maxJdn] = eraWindows[r % eraWindows.length];
       let chosen: RoundSpec | null = null;
 
-      for (let attempt = 0; attempt < 16; attempt++) {
-        const startTick =
-          minTick + Math.floor(Math.random() * (maxTick - minTick + 1));
-        const futureChangingKingdoms = new Set<string>();
-        for (const c of cities) {
-          const curK = cityStateAtTick(c, startTick).k;
-          if (c.runs.some((run) => run.s > startTick && run.k !== curK)) {
-            futureChangingKingdoms.add(curK);
-          }
-        }
-        const activeStartPool = cities.filter(
+      for (let attempt = 0; attempt < 14; attempt++) {
+        const startJdn =
+          minJdn + Math.floor(Math.random() * (maxJdn - minJdn + 1));
+        const owners = this.world.getOwnersAtJdn(startJdn);
+        const pool = cities.filter(
           (c) =>
             !usedCityIds.has(c.id) &&
-            futureChangingKingdoms.has(cityStateAtTick(c, startTick).k)
+            owners[c.regionId] >= 0 &&
+            (c.foundedJdn === null || startJdn >= c.foundedJdn) &&
+            this.world.getNextSettleEventForPolity(owners[c.regionId], startJdn) !== null
         );
-        const pool = activeStartPool.length > 0 ? activeStartPool : cities;
+        if (pool.length === 0) continue;
         const startCity = pool[Math.floor(Math.random() * pool.length)];
-        if (usedCityIds.has(startCity.id)) continue;
 
-        const candidateDestId = this.pickReachableDestination(
+        const destId = this.pickReachableDestination(
           startCity.id,
-          startTick,
+          startJdn,
           mode,
           usedCityIds,
-          36
+          35
         );
-        if (candidateDestId !== null) {
-          const best = this.solve(
-            startCity.id,
-            candidateDestId,
-            startTick,
-            mode,
-            40
-          );
+        if (destId !== null) {
+          const best = this.solve(startCity.id, destId, startJdn, mode, 40);
           if (best) {
             usedCityIds.add(startCity.id);
-            usedCityIds.add(candidateDestId);
+            usedCityIds.add(destId);
             chosen = {
               roundNumber: r + 1,
               startCityId: startCity.id,
-              destCityId: candidateDestId,
-              startTick,
+              destCityId: destId,
+              startJdn,
               bestPath: best,
             };
             break;
@@ -1166,12 +741,13 @@ export class SpaceTimeSolver {
       }
 
       if (!chosen) {
-        const fallbacks: [string, string, number][] = [
-          ["Strasbourg", "Mumbai", (1913 - 1886) * 4 + 2],
-          ["Hong Kong", "Vladivostok", (1988 - 1886) * 4 + 1],
-          ["Algiers", "Jakarta", (1944 - 1886) * 4 + 2],
+        const fallbacks: [string, string, string][] = [
+          ["Strasbourg", "Mumbai", "1913-06-01"],
+          ["Paris", "Dakar", "1939-06-01"],
+          ["Hong Kong", "Vladivostok", "1988-06-01"],
         ];
-        const [sName, dName, fbTick] = fallbacks[r % fallbacks.length];
+        const [sName, dName, fbDate] = fallbacks[r % fallbacks.length];
+        const fbJdn = isoToJdn(fbDate);
         const c1 =
           cities.find((c) => c.name === sName && !usedCityIds.has(c.id)) ||
           cities[r * 7];
@@ -1180,52 +756,51 @@ export class SpaceTimeSolver {
           cities[r * 7 + 3];
         usedCityIds.add(c1.id);
         usedCityIds.add(c2.id);
-        const best =
-          this.solve(c1.id, c2.id, fbTick, mode, 60) || {
-            yearsElapsed: 6,
-            landKm: 800,
-            seaKm: 6500,
-            totalPoints: 7450,
-            path: [
-              {
-                lat: c1.lat,
-                lng: c1.lng,
-                tick: fbTick,
-                medium: "land",
-                kingdomId: cityStateAtTick(c1, fbTick).k,
-                cityId: c1.id,
-              },
-              {
-                lat: c2.lat,
-                lng: c2.lng,
-                tick: fbTick + 24,
-                medium: "sea",
-                kingdomId: cityStateAtTick(c2, fbTick + 24).k,
-                cityId: c2.id,
-              },
-            ],
-            summarySteps: [
-              `${c1.name}, ${getKingdomDisplayName(cityStateAtTick(c1, fbTick).k, fbTick, this.meta.kingdoms[cityStateAtTick(c1, fbTick).k]?.name)}`,
-            ],
-            chronicle: [
-              {
-                kind: "arrival",
-                text: `${c1.name}, ${getKingdomDisplayName(cityStateAtTick(c1, fbTick).k, fbTick, this.meta.kingdoms[cityStateAtTick(c1, fbTick).k]?.name)}`,
-                tick: fbTick,
-                lat: c1.lat,
-                lng: c1.lng,
-                medium: "land",
-                pawnState: "stagecoach",
-                kingdomId: cityStateAtTick(c1, fbTick).k,
-                cityId: c1.id,
-              },
-            ],
-          };
+        const pid1 = this.world.getCityOwnerAt(c1.id, fbJdn);
+        const best = this.solve(c1.id, c2.id, fbJdn, mode, 60) || {
+          yearsElapsed: 6,
+          daysElapsed: 2191,
+          landKm: 800,
+          seaKm: 6500,
+          totalPoints: 7450,
+          path: [
+            {
+              lat: c1.lat,
+              lng: c1.lng,
+              jdn: fbJdn,
+              medium: "land",
+              polityId: pid1,
+              cityId: c1.id,
+            },
+            {
+              lat: c2.lat,
+              lng: c2.lng,
+              jdn: fbJdn + 2191,
+              medium: "sea",
+              polityId: this.world.getCityOwnerAt(c2.id, fbJdn + 2191),
+              cityId: c2.id,
+            },
+          ],
+          summarySteps: [`${c1.name}, ${this.world.polities[pid1]?.name || ""}`],
+          chronicle: [
+            {
+              kind: "arrival",
+              text: `${c1.name}, ${this.world.polities[pid1]?.name || ""}`,
+              jdn: fbJdn,
+              lat: c1.lat,
+              lng: c1.lng,
+              medium: "land",
+              pawnState: "stagecoach",
+              polityId: pid1,
+              cityId: c1.id,
+            },
+          ],
+        };
         chosen = {
           roundNumber: r + 1,
           startCityId: c1.id,
           destCityId: c2.id,
-          startTick: fbTick,
+          startJdn: fbJdn,
           bestPath: best,
         };
       }
@@ -1238,83 +813,80 @@ export class SpaceTimeSolver {
 
   private pickReachableDestination(
     startCityId: number,
-    startTick: number,
+    startJdn: number,
     mode: GameMode,
     usedCityIds: Set<number>,
     maxYearsHorizon: number
   ): number | null {
-    const cities = this.meta.cities;
+    const cities = this.world.cities;
     const nCities = cities.length;
-    const maxTick = Math.min(
-      TOTAL_TICKS - 1,
-      startTick + maxYearsHorizon * 4
+    const maxJdn = Math.min(
+      this.world.endJdn,
+      startJdn + Math.round(maxYearsHorizon * 365.25)
     );
 
-    const ticks: number[] = [startTick];
-    for (const t of this.allEpochTicks) {
-      if (t > startTick && t <= maxTick) ticks.push(t);
+    const jdns: number[] = [startJdn];
+    for (const j of this.allEventJdns) {
+      if (j > startJdn && j <= maxJdn) jdns.push(j);
     }
-    const nTicks = ticks.length;
-    const totalStates = nTicks * nCities;
+    const nT = jdns.length;
+    const totalStates = nT * nCities;
 
     const dist = new Float64Array(totalStates).fill(Infinity);
-    const bestArrivalTickByCity = new Int32Array(nCities).fill(-1);
+    const bestArrivalJdnByCity = new Int32Array(nCities).fill(-1);
     const bestCostByCity = new Float64Array(nCities).fill(Infinity);
+    const portsByTimePolity: (Map<number, WorldCity[]> | null)[] = new Array(nT).fill(null);
 
-    const portsByTickKingdom: (Map<string, HistoricalCity[]> | null)[] =
-      new Array(nTicks).fill(null);
-
-    const getPortsForKingdom = (
-      tIdx: number,
-      kingdomId: string
-    ): HistoricalCity[] => {
-      let map = portsByTickKingdom[tIdx];
+    const getPortsForPolity = (tIdx: number, polityId: number): WorldCity[] => {
+      let map = portsByTimePolity[tIdx];
       if (!map) {
         map = new Map();
-        const t = ticks[tIdx];
+        const owners = this.world.getOwnersAtJdn(jdns[tIdx]);
         for (let cid = 0; cid < nCities; cid++) {
           const c = cities[cid];
           if (!c.isPort) continue;
-          const st = cityStateAtTick(c, t);
-          let arr = map.get(st.k);
+          const pid = owners[c.regionId];
+          if (pid < 0) continue;
+          let arr = map.get(pid);
           if (!arr) {
             arr = [];
-            map.set(st.k, arr);
+            map.set(pid, arr);
           }
           arr.push(c);
         }
-        portsByTickKingdom[tIdx] = map;
+        portsByTimePolity[tIdx] = map;
       }
-      return map.get(kingdomId) || [];
+      return map.get(polityId) || [];
     };
 
     const heap = new MinHeap();
-    const startState = startCityId;
-    dist[startState] = 0;
-    heap.push(startState, 0);
+    dist[startCityId] = 0;
+    heap.push(startCityId, 0);
 
     while (heap.size > 0) {
       const item = heap.pop()!;
       const s = item.stateId;
       const d = item.cost;
       if (d > dist[s]) continue;
-      if (d > 42000) break;
+      if (d > 38000) break;
 
       const uId = s % nCities;
       const tIdx = (s / nCities) | 0;
-      const curTick = ticks[tIdx];
+      const curJdn = jdns[tIdx];
 
       if (d < bestCostByCity[uId]) {
         bestCostByCity[uId] = d;
-        bestArrivalTickByCity[uId] = curTick;
+        bestArrivalJdnByCity[uId] = curJdn;
       }
 
       const uCity = cities[uId];
-      const uSt = cityStateAtTick(uCity, curTick);
+      const owners = this.world.getOwnersAtJdn(curJdn);
+      const uPid = owners[uCity.regionId];
+      if (uPid < 0) continue;
 
-      if (tIdx + 1 < nTicks) {
-        const nextTick = ticks[tIdx + 1];
-        const nd = d + (nextTick - curTick) * 250.0;
+      if (tIdx + 1 < nT) {
+        const nextJdn = jdns[tIdx + 1];
+        const nd = d + daysToTimePoints(nextJdn - curJdn);
         const ns = (tIdx + 1) * nCities + uId;
         if (nd < dist[ns]) {
           dist[ns] = nd;
@@ -1322,20 +894,14 @@ export class SpaceTimeSolver {
         }
       }
 
+      const comps = this.getRegionComponentsAt(curJdn);
+      const uComp = comps[uCity.regionId];
       const landCands = this.spatialLandCandidates[uId];
       for (let i = 0; i < landCands.length; i++) {
         const edge = landCands[i];
         const vCity = cities[edge.to];
-        const vSt = cityStateAtTick(vCity, curTick);
-        if (vSt.k === uSt.k && vSt.p === uSt.p) {
-          const { pts } = this.computeLandEdgeCost(
-            uCity,
-            vCity,
-            edge.distKm,
-            mode,
-            curTick,
-            uSt.k
-          );
+        if (owners[vCity.regionId] === uPid && comps[vCity.regionId] === uComp) {
+          const pts = edge.distKm * 1.15;
           const ns = tIdx * nCities + edge.to;
           const nd = d + pts;
           if (nd < dist[ns]) {
@@ -1346,16 +912,11 @@ export class SpaceTimeSolver {
       }
 
       if (uCity.isPort) {
-        const kingdomPorts = getPortsForKingdom(tIdx, uSt.k);
-        for (let i = 0; i < kingdomPorts.length; i++) {
-          const vPort = kingdomPorts[i];
+        const polityPorts = getPortsForPolity(tIdx, uPid);
+        for (let i = 0; i < polityPorts.length; i++) {
+          const vPort = polityPorts[i];
           if (vPort.id === uId) continue;
-          const seaCost = this.seaRouter.computeCostOnly(
-            uCity,
-            vPort,
-            mode,
-            curTick
-          );
+          const seaCost = this.seaRouter.computeCostOnly(uCity, vPort, mode, curJdn);
           if (!seaCost) continue;
           const ns = tIdx * nCities + vPort.id;
           const nd = d + seaCost.totalPoints;
@@ -1368,26 +929,22 @@ export class SpaceTimeSolver {
     }
 
     const startCity = cities[startCityId];
-    const startK = cityStateAtTick(startCity, startTick).k;
+    const startPid = this.world.getCityOwnerAt(startCityId, startJdn);
     const validTargets: number[] = [];
 
     for (let cid = 0; cid < nCities; cid++) {
       if (cid === startCityId || usedCityIds.has(cid)) continue;
-      const arrTick = bestArrivalTickByCity[cid];
-      if (arrTick <= startTick) continue;
-      const years = (arrTick - startTick) * 0.25;
-      if (years < 0.25 || years > 30) continue;
+      const arrJdn = bestArrivalJdnByCity[cid];
+      if (arrJdn <= startJdn) continue;
+      const yrs = daysToYears(arrJdn - startJdn);
+      if (yrs < 0.25 || yrs > 28) continue;
 
       const destCity = cities[cid];
-      if (cityStateAtTick(destCity, startTick).k === startK) continue;
+      if (destCity.foundedJdn !== null && arrJdn < destCity.foundedJdn) continue;
+      if (this.world.getCityOwnerAt(cid, startJdn) === startPid) continue;
 
-      const gcKm = haversineKm(
-        startCity.lat,
-        startCity.lng,
-        destCity.lat,
-        destCity.lng
-      );
-      if (gcKm >= 1800) {
+      const gcKm = haversineKm(startCity.lat, startCity.lng, destCity.lat, destCity.lng);
+      if (gcKm >= 1600) {
         validTargets.push(cid);
       }
     }

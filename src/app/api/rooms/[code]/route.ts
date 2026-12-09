@@ -27,10 +27,10 @@ function compactSubmissionPath(
     if (
       p.cityId !== undefined ||
       p.event ||
-      p.tick !== prev.tick ||
+      p.jdn !== prev.jdn ||
       p.medium !== prev.medium ||
       p.pawnState !== prev.pawnState ||
-      p.kingdomId !== prev.kingdomId
+      p.polityId !== prev.polityId
     ) {
       mustKeep.add(i);
       mustKeep.add(i - 1);
@@ -149,6 +149,7 @@ export async function POST(
           lockedIn: Boolean(incoming.lockedIn),
           submittedAt: Date.now(),
           yearsElapsed: Number(incoming.yearsElapsed || 0),
+          daysElapsed: Math.round(Number(incoming.daysElapsed || 0)),
           landKm: Math.round(Number(incoming.landKm || 0)),
           seaKm: Math.round(Number(incoming.seaKm || 0)),
           totalPoints: Math.round(Number(incoming.totalPoints || 0)),

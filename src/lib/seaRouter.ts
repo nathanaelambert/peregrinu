@@ -1,25 +1,15 @@
 import {
   haversineKm,
   initialBearingRad,
-  pointInRing,
   seaPointsPerKm,
 } from "./geography";
-import { GameMode, HistoricalCity, PhysicalLandPolygon } from "./types";
-
-export interface TerrainNavData {
-  terrainGrid: number[];
-  seaNodes: [number, number][]; // [lng, lat]
-  seaNodeClearance?: number[]; // distance in km to nearest coastline
-  seaEdges: [number, number, number][]; // [u, v, distKm]
-  portLinks: Record<string, [number, number][]>; // cityId -> [[seaNodeIdx, distKm], ...]
-  portHarbors?: Record<string, [number, number]>; // cityId -> [lat, lng] offshore water point
-}
+import { GameMode, SeaNavDataset, WorldCity } from "./types";
+import { WorldModel } from "./worldModel";
 
 export interface MaritimeRouteResult {
   totalKm: number;
   totalPoints: number;
-  /** Smooth, clearance-biased sequence of [lat, lng] coordinates strictly on water */
-  coords: [number, number][];
+  coords: [number, number][]; // [lat, lng]
 }
 
 interface AdjEdge {
@@ -27,35 +17,7 @@ interface AdjEdge {
   distKm: number;
   rawPts: number;
   routingCost: number;
-}
-
-function isPointInAnyLand(
-  lng: number,
-  lat: number,
-  tick: number,
-  lands: PhysicalLandPolygon[]
-): boolean {
-  for (let i = 0; i < lands.length; i++) {
-    const lp = lands[i];
-    if (tick < lp.startTick || tick > lp.endTick) continue;
-    const b = lp.bbox;
-    if (lng < b[0] || lng > b[2] || lat < b[1] || lat > b[3]) continue;
-    for (let p = 0; p < lp.rings.length; p++) {
-      const poly = lp.rings[p];
-      if (!poly.length) continue;
-      if (pointInRing(lng, lat, poly[0])) {
-        let inHole = false;
-        for (let h = 1; h < poly.length; h++) {
-          if (pointInRing(lng, lat, poly[h])) {
-            inHole = true;
-            break;
-          }
-        }
-        if (!inHole) return true;
-      }
-    }
-  }
-  return false;
+  canalId: number | null;
 }
 
 function isWaterSegmentClear(
@@ -63,110 +25,79 @@ function isWaterSegmentClear(
   lng1: number,
   lat2: number,
   lng2: number,
-  tick: number,
-  lands: PhysicalLandPolygon[]
+  world: WorldModel
 ): boolean {
-  if (!lands || lands.length === 0) return true;
   let dLng = lng2 - lng1;
   if (dLng > 180) dLng -= 360;
   if (dLng < -180) dLng += 360;
-  const dLat = lat2 - lat1;
-  const deg = Math.hypot(dLng, dLat);
-  const steps = Math.max(4, Math.ceil(deg / 0.14));
-  for (let s = 1; s < steps; s++) {
-    const f = s / steps;
-    const lat = lat1 + dLat * f;
+  const distKm = haversineKm(lat1, lng1, lat2, lng2);
+  const steps = Math.max(4, Math.min(28, Math.ceil(distKm / 28)));
+  for (let i = 1; i < steps; i++) {
+    const f = i / steps;
+    const lat = lat1 + (lat2 - lat1) * f;
     let lng = lng1 + dLng * f;
     if (lng > 180) lng -= 360;
     if (lng < -180) lng += 360;
-    if (isPointInAnyLand(lng, lat, tick, lands)) {
-      return false;
-    }
+    if (world.isPointOnLand(lng, lat)) return false;
   }
   return true;
 }
 
-/**
- * Smooths a sequence of [lat, lng] sea waypoints using Chaikin corner-cutting,
- * accepting each corner-cut ONLY if the shortcut remains strictly in water!
- */
 function smoothSeaCoords(
   raw: [number, number][],
-  tick: number,
-  lands: PhysicalLandPolygon[]
+  world: WorldModel
 ): [number, number][] {
   if (raw.length <= 2) return raw;
-  let pts = raw;
+  let pts = raw.slice();
 
-  for (let iter = 0; iter < 3; iter++) {
+  for (let pass = 0; pass < 2; pass++) {
     const next: [number, number][] = [pts[0]];
     for (let i = 0; i < pts.length - 1; i++) {
-      const [lat0, lng0] = pts[i];
-      const [lat1, lng1] = pts[i + 1];
-      let dLng = lng1 - lng0;
+      const [lat1, lng1] = pts[i];
+      const [lat2, lng2] = pts[i + 1];
+      let dLng = lng2 - lng1;
       if (dLng > 180) dLng -= 360;
       if (dLng < -180) dLng += 360;
-      const dLat = lat1 - lat0;
 
-      let qLng = lng0 + 0.25 * dLng;
-      if (qLng > 180) qLng -= 360;
-      if (qLng < -180) qLng += 360;
-      const qLat = lat0 + 0.25 * dLat;
+      const wrapLng = (x: number) => (x > 180 ? x - 360 : x < -180 ? x + 360 : x);
+      const qLat = lat1 + (lat2 - lat1) * 0.25;
+      const qLng = wrapLng(lng1 + dLng * 0.25);
+      const rLat = lat1 + (lat2 - lat1) * 0.75;
+      const rLng = wrapLng(lng1 + dLng * 0.75);
 
-      let rLng = lng0 + 0.75 * dLng;
-      if (rLng > 180) rLng -= 360;
-      if (rLng < -180) rLng += 360;
-      const rLat = lat0 + 0.75 * dLat;
-
-      if (i === 0) {
-        next.push([rLat, rLng]);
-      } else if (i === pts.length - 2) {
+      const prev = next[next.length - 1];
+      const qClear =
+        !world.isPointOnLand(qLng, qLat) &&
+        isWaterSegmentClear(prev[0], prev[1], qLat, qLng, world);
+      if (qClear) {
         next.push([qLat, qLng]);
       } else {
-        next.push([qLat, qLng], [rLat, rLng]);
+        if (prev[0] !== lat1 || prev[1] !== lng1) next.push([lat1, lng1]);
       }
-    }
-    next.push(pts[pts.length - 1]);
 
-    // Validate every smoothed segment strictly against physical land; never allow corner-cutting across land
-    if (lands && lands.length > 0) {
-      const safe: [number, number][] = [next[0]];
-      for (let k = 1; k < next.length; k++) {
-        const prev = safe[safe.length - 1];
-        const cur = next[k];
-        if (
-          !isPointInAnyLand(cur[1], cur[0], tick, lands) &&
-          isWaterSegmentClear(prev[0], prev[1], cur[0], cur[1], tick, lands)
-        ) {
-          safe.push(cur);
-        } else {
-          // Keep original un-cut corner from `pts` nearest this index
-          const origIdx = Math.min(pts.length - 1, Math.floor((k + 1) / 2));
-          const origPt = pts[origIdx];
-          if (
-            safe[safe.length - 1][0] !== origPt[0] ||
-            safe[safe.length - 1][1] !== origPt[1]
-          ) {
-            safe.push(origPt);
-          }
-        }
+      const prev2 = next[next.length - 1];
+      const rClear =
+        !world.isPointOnLand(rLng, rLat) &&
+        isWaterSegmentClear(prev2[0], prev2[1], rLat, rLng, world);
+      if (rClear) {
+        next.push([rLat, rLng]);
+      } else {
+        next.push([lat2, lng2]);
       }
-      const lastOrig = pts[pts.length - 1];
-      const lastSafe = safe[safe.length - 1];
-      if (lastSafe[0] !== lastOrig[0] || lastSafe[1] !== lastOrig[1]) {
-        safe.push(lastOrig);
-      }
-      pts = safe;
-    } else {
-      pts = next;
     }
+    const lastOrig = pts[pts.length - 1];
+    const lastNext = next[next.length - 1];
+    if (lastNext[0] !== lastOrig[0] || lastNext[1] !== lastOrig[1]) {
+      next.push(lastOrig);
+    }
+    pts = next;
   }
   return pts;
 }
 
 export class MaritimeRouter {
-  private nav: TerrainNavData;
-  private lands: PhysicalLandPolygon[];
+  private nav: SeaNavDataset;
+  private world: WorldModel;
   private adjByMode: Map<GameMode, AdjEdge[][]> = new Map();
   private portTreeCache: Map<
     string,
@@ -177,20 +108,29 @@ export class MaritimeRouter {
       parent: Int32Array;
     }
   > = new Map();
-  private harborWaterCache: Map<string, [number, number]> = new Map();
+  private harborWaterCache: Map<number, [number, number]> = new Map();
   private directWaterClearCache: Map<string, boolean> = new Map();
 
-  constructor(nav: TerrainNavData, lands: PhysicalLandPolygon[] = []) {
-    this.nav = nav;
-    this.lands = lands;
+  constructor(world: WorldModel) {
+    this.world = world;
+    this.nav = world.seaNav;
   }
 
   private getClearancePenalty(snA: number, snB: number): number {
     const cl = this.nav.seaNodeClearance;
     if (!cl || cl.length === 0) return 1.0;
     const minCl = Math.min(cl[snA] ?? 200, cl[snB] ?? 200);
-    // Prefer open-water lanes well away from coastlines while keeping narrow straits/canals navigable!
     return 1.0 + 0.34 * Math.exp(-minCl / 115.0);
+  }
+
+  private getCanalBitmask(jdn: number): number {
+    let mask = 0;
+    for (let i = 0; i < this.world.canals.length; i++) {
+      if (jdn >= this.world.canals[i].openJdn) {
+        mask |= 1 << i;
+      }
+    }
+    return mask;
   }
 
   private getAdjacency(mode: GameMode): AdjEdge[][] {
@@ -199,18 +139,15 @@ export class MaritimeRouter {
 
     const n = this.nav.seaNodes.length;
     const adj: AdjEdge[][] = Array.from({ length: n }, () => []);
-    for (const [u, v, dKm] of this.nav.seaEdges) {
+    for (const [u, v, dKm, canalId] of this.nav.seaEdges) {
       const [lng1, lat1] = this.nav.seaNodes[u];
       const [lng2, lat2] = this.nav.seaNodes[v];
       const midLat = (lat1 + lat2) * 0.5;
-      const midLng =
-        Math.abs(lng1 - lng2) > 180 ? lng1 : (lng1 + lng2) * 0.5;
+      const midLng = Math.abs(lng1 - lng2) > 180 ? lng1 : (lng1 + lng2) * 0.5;
       const fwdBearing = initialBearingRad(lat1, lng1, lat2, lng2);
       const revBearing = initialBearingRad(lat2, lng2, lat1, lng1);
-      const fwdPts =
-        dKm * seaPointsPerKm(mode, midLat, midLng, fwdBearing).ptsPerKm;
-      const revPts =
-        dKm * seaPointsPerKm(mode, midLat, midLng, revBearing).ptsPerKm;
+      const fwdPts = dKm * seaPointsPerKm(mode, midLat, midLng, fwdBearing).ptsPerKm;
+      const revPts = dKm * seaPointsPerKm(mode, midLat, midLng, revBearing).ptsPerKm;
       const clearMult = this.getClearancePenalty(u, v);
 
       adj[u].push({
@@ -218,20 +155,27 @@ export class MaritimeRouter {
         distKm: dKm,
         rawPts: fwdPts,
         routingCost: fwdPts * clearMult,
+        canalId,
       });
       adj[v].push({
         to: u,
         distKm: dKm,
         rawPts: revPts,
         routingCost: revPts * clearMult,
+        canalId,
       });
     }
     this.adjByMode.set(mode, adj);
     return adj;
   }
 
-  private getPortShortestTree(fromPort: HistoricalCity, mode: GameMode) {
-    const key = `${fromPort.id}:${mode}`;
+  private getPortShortestTree(
+    fromPort: WorldCity,
+    mode: GameMode,
+    jdn: number
+  ) {
+    const canalMask = this.getCanalBitmask(jdn);
+    const key = `${fromPort.id}:${mode}:${canalMask}`;
     const existing = this.portTreeCache.get(key);
     if (existing) return existing;
 
@@ -249,12 +193,8 @@ export class MaritimeRouter {
       const brg = initialBearingRad(fromPort.lat, fromPort.lng, slat, slng);
       const pts =
         dKm *
-        seaPointsPerKm(
-          mode,
-          (fromPort.lat + slat) * 0.5,
-          fromPort.lng,
-          brg
-        ).ptsPerKm;
+        seaPointsPerKm(mode, (fromPort.lat + slat) * 0.5, fromPort.lng, brg)
+          .ptsPerKm;
       const cl = this.nav.seaNodeClearance?.[snIdx] ?? 150;
       const rCost = pts * (1.0 + 0.2 * Math.exp(-cl / 100.0));
       if (rCost < routingDist[snIdx]) {
@@ -282,6 +222,9 @@ export class MaritimeRouter {
       const edges = adj[u];
       for (let e = 0; e < edges.length; e++) {
         const edge = edges[e];
+        if (edge.canalId !== null && !this.world.isCanalOpenAt(edge.canalId, jdn)) {
+          continue;
+        }
         const candR = baseR + edge.routingCost;
         if (candR < routingDist[edge.to]) {
           routingDist[edge.to] = candR;
@@ -293,28 +236,20 @@ export class MaritimeRouter {
     }
 
     const res = { distKm, distPts, routingDist, parent };
-    if (this.portTreeCache.size > 1200) {
+    if (this.portTreeCache.size > 1600) {
       this.portTreeCache.clear();
     }
     this.portTreeCache.set(key, res);
     return res;
   }
 
-  public getHarborWaterPoint(
-    port: HistoricalCity,
-    tick = 120
-  ): [number, number] {
-    const eraKey = `${port.id}:${tick < 114 ? 0 : 1}`;
-    const cached = this.harborWaterCache.get(eraKey);
+  public getHarborWaterPoint(port: WorldCity): [number, number] {
+    const cached = this.harborWaterCache.get(port.id);
     if (cached) return cached;
 
     let pt: [number, number];
     const h = this.nav.portHarbors?.[String(port.id)];
-    if (
-      h &&
-      h.length === 2 &&
-      (this.lands.length === 0 || !isPointInAnyLand(h[1], h[0], tick, this.lands))
-    ) {
+    if (h && h.length === 2 && !this.world.isPointOnLand(h[1], h[0])) {
       pt = [h[0], h[1]];
     } else {
       const links = this.nav.portLinks[String(port.id)];
@@ -327,15 +262,15 @@ export class MaritimeRouter {
         pt = [port.lat, port.lng];
       }
     }
-    this.harborWaterCache.set(eraKey, pt);
+    this.harborWaterCache.set(port.id, pt);
     return pt;
   }
 
   public computeCostOnly(
-    fromPort: HistoricalCity,
-    toPort: HistoricalCity,
+    fromPort: WorldCity,
+    toPort: WorldCity,
     mode: GameMode,
-    tick = 120
+    jdn: number
   ): { totalKm: number; totalPoints: number } | null {
     if (fromPort.id === toPort.id) return { totalKm: 0, totalPoints: 0 };
     if (!fromPort.isPort || !toPort.isPort) return null;
@@ -343,8 +278,7 @@ export class MaritimeRouter {
     const toLinks = this.nav.portLinks[String(toPort.id)] || [];
     if (toLinks.length === 0) return null;
 
-    // Pre-1914 Panama Canal check: if tick < 114, disallow Panama Canal hops when computing full route
-    const tree = this.getPortShortestTree(fromPort, mode);
+    const tree = this.getPortShortestTree(fromPort, mode, jdn);
     let bestRouting = Infinity;
     let bestPts = Infinity;
     let bestKm = Infinity;
@@ -365,30 +299,22 @@ export class MaritimeRouter {
       }
     }
 
-    // Only allow a very short direct coastal hop (< 180 km) if verified 100% water-clear between harbor points!
-    const directKm = haversineKm(
-      fromPort.lat,
-      fromPort.lng,
-      toPort.lat,
-      toPort.lng
-    );
-    if (directKm < 180 && this.lands.length > 0) {
-      const hA = this.getHarborWaterPoint(fromPort, tick);
-      const hB = this.getHarborWaterPoint(toPort, tick);
+    const directKm = haversineKm(fromPort.lat, fromPort.lng, toPort.lat, toPort.lng);
+    if (directKm < 180) {
+      const hA = this.getHarborWaterPoint(fromPort);
+      const hB = this.getHarborWaterPoint(toPort);
       const a = fromPort.id < toPort.id ? fromPort.id : toPort.id;
       const b = fromPort.id < toPort.id ? toPort.id : fromPort.id;
-      const clearKey = `${a}:${b}:${tick < 114 ? 0 : 1}`;
-      let waterClear = this.directWaterClearCache.get(clearKey);
-      if (waterClear === undefined) {
-        waterClear = isWaterSegmentClear(hA[0], hA[1], hB[0], hB[1], tick, this.lands);
-        this.directWaterClearCache.set(clearKey, waterClear);
+      const key = `${a}:${b}`;
+      let clear = this.directWaterClearCache.get(key);
+      if (clear === undefined) {
+        clear = isWaterSegmentClear(hA[0], hA[1], hB[0], hB[1], this.world);
+        this.directWaterClearCache.set(key, clear);
       }
-      if (waterClear) {
+      if (clear) {
         const brg = initialBearingRad(hA[0], hA[1], hB[0], hB[1]);
         const directPts =
-          directKm *
-          1.12 *
-          seaPointsPerKm(mode, hA[0], hA[1], brg).ptsPerKm;
+          directKm * 1.12 * seaPointsPerKm(mode, hA[0], hA[1], brg).ptsPerKm;
         if (directPts * 1.15 < bestRouting) {
           return { totalKm: directKm * 1.12, totalPoints: directPts };
         }
@@ -400,22 +326,18 @@ export class MaritimeRouter {
   }
 
   public computeRoute(
-    fromPort: HistoricalCity,
-    toPort: HistoricalCity,
+    fromPort: WorldCity,
+    toPort: WorldCity,
     mode: GameMode,
-    tick = 120
+    jdn: number
   ): MaritimeRouteResult | null {
     if (fromPort.id === toPort.id) {
-      return {
-        totalKm: 0,
-        totalPoints: 0,
-        coords: [[fromPort.lat, fromPort.lng]],
-      };
+      return { totalKm: 0, totalPoints: 0, coords: [[fromPort.lat, fromPort.lng]] };
     }
     const toLinks = this.nav.portLinks[String(toPort.id)] || [];
     if (toLinks.length === 0) return null;
 
-    const tree = this.getPortShortestTree(fromPort, mode);
+    const tree = this.getPortShortestTree(fromPort, mode, jdn);
     let bestRouting = Infinity;
     let bestEndSn = -1;
 
@@ -434,29 +356,19 @@ export class MaritimeRouter {
       }
     }
 
-    const directKm = haversineKm(
-      fromPort.lat,
-      fromPort.lng,
-      toPort.lat,
-      toPort.lng
-    );
-    const hA = this.getHarborWaterPoint(fromPort, tick);
-    const hB = this.getHarborWaterPoint(toPort, tick);
+    const directKm = haversineKm(fromPort.lat, fromPort.lng, toPort.lat, toPort.lng);
+    const hA = this.getHarborWaterPoint(fromPort);
+    const hB = this.getHarborWaterPoint(toPort);
 
-    if (
-      directKm < 180 &&
-      this.lands.length > 0 &&
-      isWaterSegmentClear(hA[0], hA[1], hB[0], hB[1], tick, this.lands)
-    ) {
+    if (directKm < 180 && isWaterSegmentClear(hA[0], hA[1], hB[0], hB[1], this.world)) {
       const brg = initialBearingRad(hA[0], hA[1], hB[0], hB[1]);
       const directPts =
         directKm * 1.12 * seaPointsPerKm(mode, hA[0], hA[1], brg).ptsPerKm;
       if (directPts * 1.15 < bestRouting) {
-        const rawShort: [number, number][] = [hA, hB];
         return {
           totalKm: directKm * 1.12,
           totalPoints: directPts,
-          coords: smoothSeaCoords(rawShort, tick, this.lands),
+          coords: smoothSeaCoords([hA, hB], this.world),
         };
       }
     }
@@ -472,8 +384,6 @@ export class MaritimeRouter {
     }
     nodeChain.reverse();
 
-    // Keep sea route coordinates strictly on water (hA -> seaNodes -> hB);
-    // overland city <-> harbor transfers are emitted as land legs by the caller!
     const rawCoords: [number, number][] = [hA];
     for (const sn of nodeChain) {
       const [lng, lat] = this.nav.seaNodes[sn];
@@ -490,9 +400,7 @@ export class MaritimeRouter {
       rawCoords.push(hB);
     }
 
-    const smoothed = smoothSeaCoords(rawCoords, tick, this.lands);
-
-    // Compute exact honest sea distance & points along the smoothed curve!
+    const smoothed = smoothSeaCoords(rawCoords, this.world);
     let exactKm = 0;
     let exactPts = 0;
     for (let i = 0; i < smoothed.length - 1; i++) {
@@ -502,14 +410,9 @@ export class MaritimeRouter {
       const brg = initialBearingRad(lat1, lng1, lat2, lng2);
       exactKm += segKm;
       exactPts +=
-        segKm *
-        seaPointsPerKm(mode, (lat1 + lat2) * 0.5, lng1, brg).ptsPerKm;
+        segKm * seaPointsPerKm(mode, (lat1 + lat2) * 0.5, lng1, brg).ptsPerKm;
     }
 
-    return {
-      totalKm: exactKm,
-      totalPoints: exactPts,
-      coords: smoothed,
-    };
+    return { totalKm: exactKm, totalPoints: exactPts, coords: smoothed };
   }
 }

@@ -107,7 +107,7 @@ export default function LobbyOverlay({
   return (
     <div
       id="lobby-overlay"
-      className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center p-4 pb-32 overflow-y-auto"
+      className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center p-4 pb-6 overflow-y-auto"
     >
       <div
         id="lobby-card"
@@ -119,7 +119,7 @@ export default function LobbyOverlay({
           className="text-center border-b-2 border-double border-[#6e5638] pb-4 mb-5"
         >
           <div className="text-[11px] uppercase tracking-[0.28em] text-[#7a644b] font-semibold">
-            Orbis Terrarum · Anno Domini 1886–2019
+            Orbis Terrarum · Anno Domini 1789–2025
           </div>
           <h1 className="font-serif-atlas text-4xl sm:text-5xl font-bold tracking-[0.14em] text-[#23170e] mt-1">
             PEREGRINU

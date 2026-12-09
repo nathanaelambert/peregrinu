@@ -7,13 +7,10 @@ import polygonClipping, {
   Polygon as ClipPolygon,
 } from "polygon-clipping";
 import * as THREE from "three";
-import { getCountryColor } from "@/lib/countryColors";
-import { getKingdomDisplayName } from "@/lib/countryEras";
 import {
-  cityStateAtTick,
+  getCityDisplayName,
   haversineKm,
   latLngToVec3,
-  pointInSlice,
   stepLatLng,
 } from "@/lib/geography";
 import {
@@ -27,20 +24,21 @@ import {
   HouseRig,
   StagecoachRig,
 } from "@/lib/models3d";
-import { WorldMetaData } from "@/lib/solver";
 import {
+  buildCanalChannelGeometry,
+  buildSharedBorderPools,
   buildSphericalLineGeometry,
   buildSphericalPolygonGeometry,
-  buildSphericalPolylineGeometry,
+  buildUnifiedAtomicRegionsGeometry,
 } from "@/lib/sphericalMesh";
 import {
+  CanalRecord,
   CompactPathPoint,
   GameMode,
-  HistoricalCity,
   PawnVisualState,
-  PhysicalLandPolygon,
-  TerritorySlice,
+  WorldCity,
 } from "@/lib/types";
+import { WorldModel } from "@/lib/worldModel";
 
 export interface RenderedPathLine {
   id: string;
@@ -77,20 +75,17 @@ export type CountryVisibilityMode =
   | "enclave_only";
 
 interface Globe3DProps {
-  meta: WorldMetaData;
-  slices: TerritorySlice[];
-  lands: PhysicalLandPolygon[];
-  foamPolys: number[][][][];
-  rippleLines: number[][][];
-  terrainGrid: number[];
-  currentTick: number;
+  world: WorldModel;
+  currentJdn: number;
   mode: GameMode;
   livePawnRef: React.MutableRefObject<LivePawnSync>;
 
   countryVisibilityMode: CountryVisibilityMode;
-  selectedKingdomId: string | null;
-  playerKingdomId: string;
-  allowedEnclaveSlicePolys: Set<string> | null;
+  selectedPolityId: number | null;
+  playerPolityId: number;
+  allowedEnclaveRegions: Set<number> | null;
+  highlightedRegionIds?: Set<number> | null;
+  showSubRegionOutlines?: boolean;
 
   highlightedCityIds: Set<number>;
   selectedCityId: number | null;
@@ -125,8 +120,9 @@ interface Globe3DProps {
   zoomSignal?: { seq: number; delta: number };
 
   onClickPlayer?: () => void;
-  onClickCity?: (city: HistoricalCity) => void;
-  onClickCountry?: (kingdomId: string) => void;
+  onClickCity?: (city: WorldCity) => void;
+  onClickCountry?: (polityId: number) => void;
+  onClickRegion?: (regionId: number) => void;
   onClickEmpty?: () => void;
   onSelectPath?: (pathId: string) => void;
 }
@@ -192,19 +188,18 @@ function distToSegmentSq(
 /**
  * Computes the EXACT 2D boolean intersection of a 100 km geodesic disk around `city`
  * with the authorized region:
- *   - On Land (`isBoat === false`): `Disk ∩ CountryPolygons`
- *   - At Sea  (`isBoat === true`):  `Disk \ PhysicalLandPolygons` (i.e. `Disk ∩ Sea`)
+ *   - On Land (`isBoat === false`): `Disk ∩ CountryRegions`
+ *   - At Sea  (`isBoat === true`):  `Disk \ AllLandRegions` (i.e. `Disk ∩ Sea`)
  *
  * Ensures the city convenience disk & its perimeter NEVER cross a country border or coastline!
  */
 function buildClippedCityDiskGeometry(
-  city: HistoricalCity,
+  city: WorldCity,
   radiusKm: number,
   isBoat: boolean,
-  targetKingdomId: string,
-  currentTick: number,
-  slices: TerritorySlice[],
-  lands: PhysicalLandPolygon[],
+  targetPolityId: number,
+  world: WorldModel,
+  owners: Int16Array,
   sphereRadius: number
 ): { ringGeo: THREE.BufferGeometry; discGeo: THREE.BufferGeometry } {
   const segs = 64;
@@ -231,37 +226,20 @@ function buildClippedCityDiskGeometry(
 
   try {
     if (!isBoat) {
-      // Intersect disk with active polygons of `targetKingdomId` overlapping disk bbox
       const countryMulti: ClipMultiPolygon = [];
-      for (let i = 0; i < slices.length; i++) {
-        const s = slices[i];
+      for (let i = 0; i < world.regions.length; i++) {
+        const reg = world.regions[i];
+        if (owners[reg.id] !== targetPolityId) continue;
         if (
-          s.kingdomId !== targetKingdomId ||
-          currentTick < s.startTick ||
-          currentTick > s.endTick
+          reg.bbox[2] < minLng ||
+          reg.bbox[0] > maxLng ||
+          reg.bbox[3] < minLat ||
+          reg.bbox[1] > maxLat
         ) {
           continue;
         }
-        if (
-          s.bbox[2] < minLng ||
-          s.bbox[0] > maxLng ||
-          s.bbox[3] < minLat ||
-          s.bbox[1] > maxLat
-        ) {
-          continue;
-        }
-        for (let pIdx = 0; pIdx < s.rings.length; pIdx++) {
-          const pm = s.polyMeta?.[pIdx];
-          if (
-            pm &&
-            (pm.bbox[2] < minLng ||
-              pm.bbox[0] > maxLng ||
-              pm.bbox[3] < minLat ||
-              pm.bbox[1] > maxLat)
-          ) {
-            continue;
-          }
-          countryMulti.push(s.rings[pIdx] as unknown as ClipPolygon);
+        for (let pIdx = 0; pIdx < reg.polys.length; pIdx++) {
+          countryMulti.push(reg.polys[pIdx] as unknown as ClipPolygon);
         }
       }
       if (countryMulti.length > 0) {
@@ -271,21 +249,19 @@ function buildClippedCityDiskGeometry(
         ) as unknown as number[][][][];
       }
     } else {
-      // Boat mode: Intersect disk with Sea = Disk DIFFERENCE Physical Land!
       const localLandMulti: ClipMultiPolygon = [];
-      for (let i = 0; i < lands.length; i++) {
-        const lp = lands[i];
-        if (currentTick < lp.startTick || currentTick > lp.endTick) continue;
+      for (let i = 0; i < world.regions.length; i++) {
+        const reg = world.regions[i];
         if (
-          lp.bbox[2] < minLng ||
-          lp.bbox[0] > maxLng ||
-          lp.bbox[3] < minLat ||
-          lp.bbox[1] > maxLat
+          reg.bbox[2] < minLng ||
+          reg.bbox[0] > maxLng ||
+          reg.bbox[3] < minLat ||
+          reg.bbox[1] > maxLat
         ) {
           continue;
         }
-        for (let pIdx = 0; pIdx < lp.rings.length; pIdx++) {
-          localLandMulti.push(lp.rings[pIdx] as unknown as ClipPolygon);
+        for (let pIdx = 0; pIdx < reg.polys.length; pIdx++) {
+          localLandMulti.push(reg.polys[pIdx] as unknown as ClipPolygon);
         }
       }
       if (localLandMulti.length > 0) {
@@ -294,11 +270,11 @@ function buildClippedCityDiskGeometry(
           localLandMulti
         ) as unknown as number[][][][];
       } else {
-        clippedMulti = [[diskRing as unknown as number[][] ]];
+        clippedMulti = [[diskRing as unknown as number[][]]];
       }
     }
   } catch {
-    clippedMulti = [[diskRing as unknown as number[][] ]];
+    clippedMulti = [[diskRing as unknown as number[][]]];
   }
 
   const discGeo = buildSphericalPolygonGeometry(
@@ -310,14 +286,13 @@ function buildClippedCityDiskGeometry(
   return { ringGeo, discGeo };
 }
 
-interface CachedSlice3D {
-  slice: TerritorySlice;
-  polyMeshes: THREE.Mesh[];
-  polyMats: THREE.MeshStandardMaterial[];
-  borderLines: THREE.LineSegments[];
-  borderMats: THREE.LineBasicMaterial[];
-  normalHex: number;
-  selectedHex: number;
+interface PolityLabelAnchor {
+  polityId: number;
+  name: string;
+  lat: number;
+  lng: number;
+  areaDeg2: number;
+  isSelected: boolean;
 }
 
 interface CityRadiusEntry {
@@ -334,19 +309,21 @@ interface City3DPoolEntry {
   cityId: number;
 }
 
+const NEUTRAL_PARCHMENT_HEX = 0xefe3c6;
+const STATELESS_LAND_HEX = 0xe2d6b6;
+const EDITOR_PAINTED_HEX = 0xd93829;
+
 export default function Globe3D({
-  meta,
-  slices,
-  lands,
-  foamPolys,
-  rippleLines,
-  currentTick,
+  world,
+  currentJdn,
   mode,
   livePawnRef,
   countryVisibilityMode,
-  selectedKingdomId,
-  playerKingdomId,
-  allowedEnclaveSlicePolys,
+  selectedPolityId,
+  playerPolityId,
+  allowedEnclaveRegions,
+  highlightedRegionIds = null,
+  showSubRegionOutlines = false,
   highlightedCityIds,
   selectedCityId,
   currentCityId,
@@ -372,6 +349,7 @@ export default function Globe3D({
   onClickPlayer,
   onClickCity,
   onClickCountry,
+  onClickRegion,
   onClickEmpty,
   onSelectPath,
 }: Globe3DProps) {
@@ -381,8 +359,9 @@ export default function Globe3D({
   const tooltipDivRef = useRef<HTMLDivElement | null>(null);
 
   const screenCityTargetsRef = useRef<
-    { city: HistoricalCity; x: number; y: number }[]
+    { city: WorldCity; x: number; y: number }[]
   >([]);
+  const polityLabelAnchorsRef = useRef<PolityLabelAnchor[]>([]);
   const screenPawnPosRef = useRef<{
     x: number;
     y: number;
@@ -394,17 +373,15 @@ export default function Globe3D({
   >([]);
 
   const propsRef = useRef({
-    meta,
-    slices,
-    lands,
-    foamPolys,
-    rippleLines,
-    currentTick,
+    world,
+    currentJdn,
     mode,
     countryVisibilityMode,
-    selectedKingdomId,
-    playerKingdomId,
-    allowedEnclaveSlicePolys,
+    selectedPolityId,
+    playerPolityId,
+    allowedEnclaveRegions,
+    highlightedRegionIds,
+    showSubRegionOutlines,
     highlightedCityIds,
     selectedCityId,
     currentCityId,
@@ -427,21 +404,20 @@ export default function Globe3D({
     onClickPlayer,
     onClickCity,
     onClickCountry,
+    onClickRegion,
     onClickEmpty,
     onSelectPath,
   });
   propsRef.current = {
-    meta,
-    slices,
-    lands,
-    foamPolys,
-    rippleLines,
-    currentTick,
+    world,
+    currentJdn,
     mode,
     countryVisibilityMode,
-    selectedKingdomId,
-    playerKingdomId,
-    allowedEnclaveSlicePolys,
+    selectedPolityId,
+    playerPolityId,
+    allowedEnclaveRegions,
+    highlightedRegionIds,
+    showSubRegionOutlines,
     highlightedCityIds,
     selectedCityId,
     currentCityId,
@@ -464,6 +440,7 @@ export default function Globe3D({
     onClickPlayer,
     onClickCity,
     onClickCountry,
+    onClickRegion,
     onClickEmpty,
     onSelectPath,
   };
@@ -480,19 +457,30 @@ export default function Globe3D({
   const sceneRefs = useRef<{
     oceanSphere: THREE.Mesh;
     pickSphere: THREE.Mesh;
-    landEntries: {
-      lp: PhysicalLandPolygon;
-      mesh: THREE.Mesh;
-      coastLine: THREE.LineSegments;
+    regionsColorAttr: THREE.BufferAttribute;
+    regionRanges: { start: number; count: number }[];
+    landArcRanges: {
+      left: number;
+      right: number;
+      startVert: number;
+      vertCount: number;
     }[];
-    countriesGroup: THREE.Group;
-    sliceCache: Map<number, CachedSlice3D>;
-    activeRenderedSlices: Set<number>;
+    normalBorderGeo: THREE.BufferGeometry;
+    normalBorderIdx: Uint32Array;
+    normalBorderAttr: THREE.BufferAttribute;
+    highlightBorderGeo: THREE.BufferGeometry;
+    highlightBorderIdx: Uint32Array;
+    highlightBorderAttr: THREE.BufferAttribute;
+    subRegionBorderGeo: THREE.BufferGeometry;
+    subRegionBorderIdx: Uint32Array;
+    subRegionBorderAttr: THREE.BufferAttribute;
+    subRegionBorderLine: THREE.LineSegments;
+    canalEntries: { canal: CanalRecord; group: THREE.Group }[];
     cityRadiusGroup: THREE.Group;
     cityRadiusCache: Map<number, CityRadiusEntry>;
     cities3DGroup: THREE.Group;
     city3DCache: Map<number, City3DPoolEntry>;
-    cityObjToCityMap: Map<THREE.Object3D, HistoricalCity>;
+    cityObjToCityMap: Map<THREE.Object3D, WorldCity>;
     startPin: THREE.Group;
     destPin: THREE.Group;
     pawnGroup: THREE.Group;
@@ -501,28 +489,27 @@ export default function Globe3D({
     houseRig: HouseRig;
   } | null>(null);
 
-  const isSlicePolyVisible = (
-    s: TerritorySlice,
-    polyIdx: number,
-    tick: number,
+  const isRegionVisible = (
+    rid: number,
+    owners: Int16Array,
     visMode: CountryVisibilityMode,
-    playerK: string,
-    enclaveSet: Set<string> | null
+    playerPid: number,
+    enclaveSet: Set<number> | null
   ): boolean => {
-    if (tick < s.startTick || tick > s.endTick) return false;
     if (
       visMode === "all_highlighted" ||
       visMode === "single_country_selected"
     ) {
       return true;
     }
+    const own = owners[rid];
     if (visMode === "single_country_only") {
-      return s.kingdomId === playerK;
+      return own > 0 && own === playerPid;
     }
     if (visMode === "enclave_only") {
-      if (s.kingdomId !== playerK) return false;
+      if (own <= 0 || own !== playerPid) return false;
       if (!enclaveSet || enclaveSet.size === 0) return true;
-      return enclaveSet.has(`${s.id}:${polyIdx}`);
+      return enclaveSet.has(rid);
     }
     return true;
   };
@@ -579,18 +566,26 @@ export default function Globe3D({
       new THREE.MeshBasicMaterial({ visible: false })
     );
 
-    // LAYER 2 & 5 (R = 1.0000): Physical Land Fill + Single Smooth Coastline Curve
-    const landGroup = new THREE.Group();
-    scene.add(landGroup);
-
-    const baseLandMat = new THREE.MeshStandardMaterial({
-      color: 0xefe3c6,
+    // LAYER 3, 4 & 5 (R = 1.0000): Unified Atomic Regions Mesh (1 draw call!) + Shared Topological Coastlines & Land Borders!
+    const unifiedRegions = buildUnifiedAtomicRegionsGeometry(
+      world.regions,
+      MAP_SURFACE_R,
+      2.0
+    );
+    const regionsMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
       roughness: 1.0,
       metalness: 0.0,
       dithering: true,
       depthWrite: false,
       depthTest: true,
     });
+    const regionsMesh = new THREE.Mesh(unifiedRegions.geometry, regionsMat);
+    regionsMesh.renderOrder = 3;
+    scene.add(regionsMesh);
+
+    const borderPools = buildSharedBorderPools(world.arcs, MAP_SURFACE_R, 1.6);
+
     const coastLineMat = new THREE.LineBasicMaterial({
       color: 0x193447,
       transparent: true,
@@ -598,28 +593,136 @@ export default function Globe3D({
       depthWrite: false,
       depthTest: true,
     });
+    const coastLine = new THREE.LineSegments(
+      borderPools.coastGeometry,
+      coastLineMat
+    );
+    coastLine.renderOrder = 5;
+    scene.add(coastLine);
 
-    const landEntries = lands.map((lp) => {
-      const fillGeo = buildSphericalPolygonGeometry(
-        lp.rings,
-        MAP_SURFACE_R,
-        1.6
-      );
-      const mesh = new THREE.Mesh(fillGeo, baseLandMat);
-      mesh.renderOrder = 2;
+    const maxBorderIndices = Math.max(2, borderPools.totalLandSegments * 2);
+    const sharedLandPosAttr = new THREE.BufferAttribute(
+      borderPools.landPositions,
+      3
+    );
 
-      const coastGeo = buildSphericalLineGeometry(lp.rings, MAP_SURFACE_R);
-      const coastLine = new THREE.LineSegments(coastGeo, coastLineMat);
-      coastLine.renderOrder = 5;
-
-      landGroup.add(mesh);
-      landGroup.add(coastLine);
-      return { lp, mesh, coastLine };
+    const normalBorderIdx = new Uint32Array(maxBorderIndices);
+    const normalBorderAttr = new THREE.BufferAttribute(normalBorderIdx, 1);
+    normalBorderAttr.setUsage(THREE.DynamicDrawUsage);
+    const normalBorderGeo = new THREE.BufferGeometry();
+    normalBorderGeo.setAttribute("position", sharedLandPosAttr);
+    normalBorderGeo.setIndex(normalBorderAttr);
+    normalBorderGeo.setDrawRange(0, 0);
+    const normalBorderMat = new THREE.LineBasicMaterial({
+      color: 0x3b2414,
+      transparent: true,
+      opacity: 0.76,
+      depthWrite: false,
+      depthTest: true,
     });
+    const normalBorderLine = new THREE.LineSegments(
+      normalBorderGeo,
+      normalBorderMat
+    );
+    normalBorderLine.renderOrder = 4;
+    normalBorderLine.frustumCulled = false;
+    scene.add(normalBorderLine);
 
-    // LAYER 3 & 4 (R = 1.0000): Country Fills & Inland Borders
-    const countriesGroup = new THREE.Group();
-    scene.add(countriesGroup);
+    const highlightBorderIdx = new Uint32Array(maxBorderIndices);
+    const highlightBorderAttr = new THREE.BufferAttribute(
+      highlightBorderIdx,
+      1
+    );
+    highlightBorderAttr.setUsage(THREE.DynamicDrawUsage);
+    const highlightBorderGeo = new THREE.BufferGeometry();
+    highlightBorderGeo.setAttribute("position", sharedLandPosAttr);
+    highlightBorderGeo.setIndex(highlightBorderAttr);
+    highlightBorderGeo.setDrawRange(0, 0);
+    const highlightBorderMat = new THREE.LineBasicMaterial({
+      color: 0x8b261d,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      depthTest: true,
+    });
+    const highlightBorderLine = new THREE.LineSegments(
+      highlightBorderGeo,
+      highlightBorderMat
+    );
+    highlightBorderLine.renderOrder = 4;
+    highlightBorderLine.frustumCulled = false;
+    scene.add(highlightBorderLine);
+
+    const subRegionBorderIdx = new Uint32Array(maxBorderIndices);
+    const subRegionBorderAttr = new THREE.BufferAttribute(
+      subRegionBorderIdx,
+      1
+    );
+    subRegionBorderAttr.setUsage(THREE.DynamicDrawUsage);
+    const subRegionBorderGeo = new THREE.BufferGeometry();
+    subRegionBorderGeo.setAttribute("position", sharedLandPosAttr);
+    subRegionBorderGeo.setIndex(subRegionBorderAttr);
+    subRegionBorderGeo.setDrawRange(0, 0);
+    const subRegionBorderMat = new THREE.LineBasicMaterial({
+      color: 0x5c4a35,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      depthTest: true,
+    });
+    const subRegionBorderLine = new THREE.LineSegments(
+      subRegionBorderGeo,
+      subRegionBorderMat
+    );
+    subRegionBorderLine.renderOrder = 3;
+    subRegionBorderLine.frustumCulled = false;
+    subRegionBorderLine.visible = false;
+    scene.add(subRegionBorderLine);
+
+    // LAYER 5b (R = 1.0000): Visible Open Maritime Canals (Suez, Panama, Kiel — toggled cleanly at openJdn!)
+    const canalsGroup = new THREE.Group();
+    const canalWaterMat = new THREE.MeshStandardMaterial({
+      color: 0x16324f,
+      roughness: 1.0,
+      metalness: 0.0,
+      dithering: true,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      depthTest: true,
+    });
+    const canalBankMat = new THREE.LineBasicMaterial({
+      color: 0x193447,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      depthTest: true,
+    });
+    const canalEntries: {
+      canal: CanalRecord;
+      group: THREE.Group;
+      waterGeo: THREE.BufferGeometry;
+      banksGeo: THREE.BufferGeometry;
+    }[] = [];
+    for (const canal of world.canals) {
+      if (!canal.waypoints || canal.waypoints.length < 2) continue;
+      const visualHalfKm = canal.slug === "kiel_canal" ? 2.4 : 3.2;
+      const { waterGeo, banksGeo } = buildCanalChannelGeometry(
+        canal.waypoints,
+        visualHalfKm,
+        MAP_SURFACE_R
+      );
+      const wMesh = new THREE.Mesh(waterGeo, canalWaterMat);
+      wMesh.renderOrder = 5;
+      const bLine = new THREE.LineSegments(banksGeo, canalBankMat);
+      bLine.renderOrder = 5;
+      const grp = new THREE.Group();
+      grp.add(wMesh);
+      grp.add(bLine);
+      grp.visible = false;
+      canalsGroup.add(grp);
+      canalEntries.push({ canal, group: grp, waterGeo, banksGeo });
+    }
+    scene.add(canalsGroup);
 
     // LAYER 6 (R = 1.0000): Clipped City Detection Disks (Disk ∩ Country or Disk ∩ Sea)
     const cityRadiusGroup = new THREE.Group();
@@ -699,10 +802,20 @@ export default function Globe3D({
     sceneRefs.current = {
       oceanSphere,
       pickSphere,
-      landEntries,
-      countriesGroup,
-      sliceCache: new Map(),
-      activeRenderedSlices: new Set(),
+      regionsColorAttr: unifiedRegions.colorAttr,
+      regionRanges: unifiedRegions.regionRanges,
+      landArcRanges: borderPools.landArcRanges,
+      normalBorderGeo,
+      normalBorderIdx,
+      normalBorderAttr,
+      highlightBorderGeo,
+      highlightBorderIdx,
+      highlightBorderAttr,
+      subRegionBorderGeo,
+      subRegionBorderIdx,
+      subRegionBorderAttr,
+      subRegionBorderLine,
+      canalEntries: canalEntries.map((e) => ({ canal: e.canal, group: e.group })),
       cityRadiusGroup,
       cityRadiusCache: new Map(),
       cities3DGroup,
@@ -730,9 +843,10 @@ export default function Globe3D({
 
     type HitTarget =
       | { kind: "player"; tooltip: string }
-      | { kind: "city"; city: HistoricalCity; tooltip: string }
+      | { kind: "city"; city: WorldCity; tooltip: string }
       | { kind: "path"; pathId: string; tooltip: string }
-      | { kind: "country"; kingdomId: string; tooltip: string }
+      | { kind: "region"; regionId: number; tooltip: string }
+      | { kind: "country"; polityId: number; tooltip: string }
       | null;
 
     const resolveHitAtClientPos = (
@@ -831,7 +945,7 @@ export default function Globe3D({
 
       // 3. 3D City Object Hit
       if (pr.onClickCity && sr) {
-        let hitCity: HistoricalCity | null = null;
+        let hitCity: WorldCity | null = null;
 
         const cityMeshHits = raycaster.intersectObjects(
           sr.cities3DGroup.children,
@@ -862,6 +976,7 @@ export default function Globe3D({
         }
 
         if (hitCity) {
+          const cityName = getCityDisplayName(hitCity, pr.currentJdn);
           if (
             pr.onClickPlayer &&
             pr.showPawn3D &&
@@ -871,16 +986,15 @@ export default function Globe3D({
           ) {
             return {
               kind: "player",
-              tooltip: `Traveler in ${hitCity.name} — Click to select traveler`,
+              tooltip: `Traveler in ${cityName} — Click to select traveler`,
             };
           }
 
-          const kId = cityStateAtTick(hitCity, pr.currentTick).k;
-          const kName = getKingdomDisplayName(
-            kId,
-            pr.currentTick,
-            pr.meta.kingdoms[kId]?.name
-          );
+          const pid = pr.world.getCityOwnerAt(hitCity.id, pr.currentJdn);
+          const pName =
+            pid >= 0 && pr.world.polities[pid]
+              ? pr.world.polities[pid].name
+              : "Unclaimed Land";
           const insideNote =
             pr.showPawn3D && hitCity.id === pr.currentCityId
               ? " · Traveler in city"
@@ -888,13 +1002,13 @@ export default function Globe3D({
           return {
             kind: "city",
             city: hitCity,
-            tooltip: `${hitCity.name} (${kName})${insideNote} — Click to select city`,
+            tooltip: `${cityName} (${pName})${insideNote} — Click to select city`,
           };
         }
       }
 
-      // 4. Country Polygon Hit on R = 1.0000 Pick Sphere
-      if (pr.onClickCountry && sr) {
+      // 4. Atomic Region / Country Hit on R = 1.0000 Pick Sphere (O(1) spatial hash!)
+      if ((pr.onClickRegion || pr.onClickCountry) && sr) {
         const sphereHits = raycaster.intersectObject(sr.pickSphere, false);
         if (sphereHits.length > 0) {
           const hp = sphereHits[0].point;
@@ -905,41 +1019,41 @@ export default function Globe3D({
           if (clickLng < -180) clickLng += 360;
           if (clickLng > 180) clickLng -= 360;
 
-          for (let i = 0; i < pr.slices.length; i++) {
-            const s = pr.slices[i];
-            if (pr.currentTick < s.startTick || pr.currentTick > s.endTick) {
-              continue;
-            }
-            if (!pointInSlice(clickLng, clickLat, s)) continue;
+          const rid = pr.world.findRegionAt(clickLng, clickLat);
+          if (rid >= 0) {
+            const owners = pr.world.getOwnersAtJdn(pr.currentJdn);
+            const pid = owners[rid];
+            const pName =
+              pid >= 0 && pr.world.polities[pid]
+                ? pr.world.polities[pid].name
+                : "Unclaimed Land";
 
-            let anyVis = false;
-            for (let pIdx = 0; pIdx < s.rings.length; pIdx++) {
-              if (
-                isSlicePolyVisible(
-                  s,
-                  pIdx,
-                  pr.currentTick,
-                  pr.countryVisibilityMode,
-                  pr.playerKingdomId,
-                  pr.allowedEnclaveSlicePolys
-                )
-              ) {
-                anyVis = true;
-                break;
-              }
+            if (pr.onClickRegion) {
+              const reg = pr.world.regions[rid];
+              return {
+                kind: "region",
+                regionId: rid,
+                tooltip: `${reg.name} (${reg.iso}) · ${pName} — Click to toggle region`,
+              };
             }
-            if (!anyVis) continue;
 
-            const kName = getKingdomDisplayName(
-              s.kingdomId,
-              pr.currentTick,
-              pr.meta.kingdoms[s.kingdomId]?.name || s.territoryName
-            );
-            return {
-              kind: "country",
-              kingdomId: s.kingdomId,
-              tooltip: `${kName} — Click to select country`,
-            };
+            if (
+              pr.onClickCountry &&
+              pid > 0 &&
+              isRegionVisible(
+                rid,
+                owners,
+                pr.countryVisibilityMode,
+                pr.playerPolityId,
+                pr.allowedEnclaveRegions
+              )
+            ) {
+              return {
+                kind: "country",
+                polityId: pid,
+                tooltip: `${pName} — Click to select country`,
+              };
+            }
           }
         }
       }
@@ -1065,8 +1179,10 @@ export default function Globe3D({
               pr.onClickPlayer();
             } else if (hit.kind === "city" && pr.onClickCity) {
               pr.onClickCity(hit.city);
+            } else if (hit.kind === "region" && pr.onClickRegion) {
+              pr.onClickRegion(hit.regionId);
             } else if (hit.kind === "country" && pr.onClickCountry) {
-              pr.onClickCountry(hit.kingdomId);
+              pr.onClickCountry(hit.polityId);
             }
           } else if (pr.onClickEmpty) {
             pr.onClickEmpty();
@@ -1939,9 +2055,12 @@ export default function Globe3D({
         // 1. Collect All Visible 3D Cities
         const visibleCityIds = new Set<number>();
         pr.highlightedCityIds.forEach((cid) => {
-          if (pr.meta.cities[cid]) visibleCityIds.add(cid);
+          const c = pr.world.cities[cid];
+          if (c && (c.foundedJdn === null || pr.currentJdn >= c.foundedJdn)) {
+            visibleCityIds.add(cid);
+          }
         });
-        if (pr.selectedCityId !== null && pr.meta.cities[pr.selectedCityId]) {
+        if (pr.selectedCityId !== null && pr.world.cities[pr.selectedCityId]) {
           visibleCityIds.add(pr.selectedCityId);
         }
 
@@ -1954,7 +2073,7 @@ export default function Globe3D({
         let minVisibleCityDistKm = Infinity;
 
         visibleCityIds.forEach((cid) => {
-          const city = pr.meta.cities[cid];
+          const city = pr.world.cities[cid];
           let entry = sr.city3DCache.get(cid);
           if (!entry) {
             const rig = createSelectedCityModel();
@@ -2018,16 +2137,17 @@ export default function Globe3D({
 
         if (pr.showPawn3D && pr.revealPaths.length === 0) {
           const isBoat = lp.pawnState === "boat";
+          const owners = pr.world.getOwnersAtJdn(pr.currentJdn);
           const candidateRingIds = new Set<number>(visibleCityIds);
-          if (pr.destCityId !== null && pr.meta.cities[pr.destCityId]) {
+          if (pr.destCityId !== null && pr.world.cities[pr.destCityId]) {
             candidateRingIds.add(pr.destCityId);
           }
-          if (pr.currentCityId !== null && pr.meta.cities[pr.currentCityId]) {
+          if (pr.currentCityId !== null && pr.world.cities[pr.currentCityId]) {
             candidateRingIds.add(pr.currentCityId);
           }
 
           candidateRingIds.forEach((cid) => {
-            const city = pr.meta.cities[cid];
+            const city = pr.world.cities[cid];
             if (!city) return;
             // In boat mode, non-port inland cities have no sea intersection to dock at
             if (isBoat && !city.isPort) return;
@@ -2035,13 +2155,13 @@ export default function Globe3D({
             const dKm = haversineKm(lp.lat, lp.lng, city.lat, city.lng);
             if (dKm >= 500) return;
 
-            const cityK = cityStateAtTick(city, pr.currentTick).k;
-            // Clip against the player's authorized kingdom (or city's kingdom if inspecting dest)
-            const authK = pr.playerKingdomId || cityK;
-            if (!isBoat && cityK !== authK && cid !== pr.destCityId) return;
-            const clipK = cid === pr.destCityId && cityK !== authK ? cityK : authK;
+            const cityPid = owners[city.regionId] || 0;
+            const authPid = pr.playerPolityId || cityPid;
+            if (!isBoat && cityPid !== authPid && cid !== pr.destCityId) return;
+            const clipPid =
+              cid === pr.destCityId && cityPid !== authPid ? cityPid : authPid;
 
-            const cacheKey = `${cid}:${pr.currentTick}:${clipK}:${isBoat ? "sea" : "land"}`;
+            const cacheKey = `${cid}:${pr.currentJdn}:${clipPid}:${isBoat ? "sea" : "land"}`;
             let rEntry = sr.cityRadiusCache.get(cid);
             if (!rEntry || rEntry.key !== cacheKey) {
               if (rEntry) {
@@ -2056,10 +2176,9 @@ export default function Globe3D({
                 city,
                 100,
                 isBoat,
-                clipK,
-                pr.currentTick,
-                pr.slices,
-                pr.lands,
+                clipPid,
+                pr.world,
+                owners,
                 MAP_SURFACE_R
               );
 
@@ -2090,7 +2209,7 @@ export default function Globe3D({
               sr.cityRadiusCache.set(cid, rEntry);
             }
 
-            const inside100 = dKm <= 100 && cityK === authK;
+            const inside100 = dKm <= 100 && cityPid === authPid;
             const fade =
               dKm <= 350 ? 1.0 : Math.max(0.15, (500 - dKm) / 150);
             rEntry.ringMat.color.setHex(
@@ -2261,81 +2380,24 @@ export default function Globe3D({
           const pxPerDeg = screenH / Math.max(2.5, altitude * 72);
           const placedLabelBoxes: [number, number, number, number][] = [];
 
-          // B. Country Names
-          const bestPerKingdom = new Map<
-            string,
-            {
-              kingdomId: string;
-              name: string;
-              x: number;
-              y: number;
-              areaDeg2: number;
-              isSelected: boolean;
-            }
-          >();
-
-          for (let i = 0; i < pr.slices.length; i++) {
-            const s = pr.slices[i];
-            if (pr.currentTick < s.startTick || pr.currentTick > s.endTick) {
-              continue;
-            }
-            const isSelectedCountry =
-              pr.countryVisibilityMode === "single_country_selected" &&
-              s.kingdomId === pr.selectedKingdomId;
-
-            for (let pIdx = 0; pIdx < s.rings.length; pIdx++) {
-              if (
-                !isSlicePolyVisible(
-                  s,
-                  pIdx,
-                  pr.currentTick,
-                  pr.countryVisibilityMode,
-                  pr.playerKingdomId,
-                  pr.allowedEnclaveSlicePolys
-                )
-              ) {
-                continue;
-              }
-              const pMeta = s.polyMeta?.[pIdx];
-              const pArea = pMeta ? pMeta.areaDeg2 : s.areaDeg2;
-              const pLabel = pMeta ? pMeta.labelPt : s.labelPt;
-              const prevBest = bestPerKingdom.get(s.kingdomId);
-              if (!prevBest || pArea > prevBest.areaDeg2) {
-                const scr = projectLatLngToScreen(
-                  pLabel[1],
-                  pLabel[0],
-                  1.001,
-                  screenW,
-                  screenH
-                );
-                if (scr.visible) {
-                  bestPerKingdom.set(s.kingdomId, {
-                    kingdomId: s.kingdomId,
-                    name: getKingdomDisplayName(
-                      s.kingdomId,
-                      pr.currentTick,
-                      pr.meta.kingdoms[s.kingdomId]?.name || s.territoryName
-                    ),
-                    x: scr.x,
-                    y: scr.y,
-                    areaDeg2: pArea,
-                    isSelected: isSelectedCountry,
-                  });
-                }
-              }
-            }
-          }
-
-          const countryLabels = Array.from(bestPerKingdom.values()).sort(
-            (a, b) => b.areaDeg2 - a.areaDeg2
-          );
+          // B. Country Names (from precomputed mainland-anchored polity labels!)
+          const countryLabels = polityLabelAnchorsRef.current;
           octx2.textAlign = "center";
           octx2.textBaseline = "middle";
 
           for (const cl of countryLabels) {
+            const scr = projectLatLngToScreen(
+              cl.lat,
+              cl.lng,
+              1.001,
+              screenW,
+              screenH
+            );
+            if (!scr.visible) continue;
+
             const approxSpanDeg = Math.sqrt(Math.max(0.15, cl.areaDeg2));
             const apparentPx = approxSpanDeg * pxPerDeg;
-            if (apparentPx < 38 && !cl.isSelected) continue;
+            if (apparentPx < 36 && !cl.isSelected) continue;
 
             const fontSize = Math.round(
               Math.max(10, Math.min(22, apparentPx * 0.13))
@@ -2344,10 +2406,10 @@ export default function Globe3D({
             const txt = cl.name.toUpperCase();
             const tw = octx2.measureText(txt).width;
             const box: [number, number, number, number] = [
-              cl.x - tw * 0.5 - 4,
-              cl.y - fontSize * 0.6,
-              cl.x + tw * 0.5 + 4,
-              cl.y + fontSize * 0.6,
+              scr.x - tw * 0.5 - 4,
+              scr.y - fontSize * 0.6,
+              scr.x + tw * 0.5 + 4,
+              scr.y + fontSize * 0.6,
             ];
             if (
               !cl.isSelected &&
@@ -2365,29 +2427,34 @@ export default function Globe3D({
 
             octx2.strokeStyle = "rgba(246, 238, 217, 0.85)";
             octx2.lineWidth = 3.0;
-            octx2.strokeText(txt, cl.x, cl.y);
+            octx2.strokeText(txt, scr.x, scr.y);
             octx2.fillStyle = cl.isSelected
               ? "#7a1911"
               : "rgba(38, 25, 14, 0.86)";
-            octx2.fillText(txt, cl.x, cl.y);
+            octx2.fillText(txt, scr.x, scr.y);
           }
 
-          // C. 3D Cities Screen Hit Targets & Labels
-          const cityHitTargets: { city: HistoricalCity; x: number; y: number }[] =
+          // C. 3D Cities Screen Hit Targets & Historical Labels
+          const cityHitTargets: { city: WorldCity; x: number; y: number }[] =
             [];
           octx2.textAlign = "left";
           octx2.textBaseline = "middle";
 
-          const visibleCities: HistoricalCity[] = [];
+          const visibleCities: WorldCity[] = [];
           if (
             pr.selectedCityId !== null &&
-            pr.meta.cities[pr.selectedCityId]
+            pr.world.cities[pr.selectedCityId]
           ) {
-            visibleCities.push(pr.meta.cities[pr.selectedCityId]);
+            visibleCities.push(pr.world.cities[pr.selectedCityId]);
           }
           pr.highlightedCityIds.forEach((cid) => {
-            if (cid !== pr.selectedCityId && pr.meta.cities[cid]) {
-              visibleCities.push(pr.meta.cities[cid]);
+            const c = pr.world.cities[cid];
+            if (
+              cid !== pr.selectedCityId &&
+              c &&
+              (c.foundedJdn === null || pr.currentJdn >= c.foundedJdn)
+            ) {
+              visibleCities.push(c);
             }
           });
           visibleCities.sort((a, b) => a.rank - b.rank);
@@ -2406,11 +2473,12 @@ export default function Globe3D({
             if (!scr.visible) continue;
             cityHitTargets.push({ city, x: scr.x, y: scr.y });
 
+            const displayCityName = getCityDisplayName(city, pr.currentJdn);
             const isSelCity = city.id === pr.selectedCityId;
             octx2.font = isSelCity
               ? `700 ${cityFontPx + 2}px "Cormorant Garamond", Georgia, serif`
               : `600 ${cityFontPx}px "Crimson Pro", Georgia, serif`;
-            const tw = octx2.measureText(city.name).width;
+            const tw = octx2.measureText(displayCityName).width;
             const lx = scr.x + (isSelCity ? 12 : 9);
             const ly = scr.y + 1;
             const cBox: [number, number, number, number] = [
@@ -2435,9 +2503,9 @@ export default function Globe3D({
               placedLabelBoxes.push(cBox);
               octx2.strokeStyle = "rgba(246, 238, 217, 0.92)";
               octx2.lineWidth = 3.0;
-              octx2.strokeText(city.name, lx, ly);
+              octx2.strokeText(displayCityName, lx, ly);
               octx2.fillStyle = isSelCity ? "#8b261d" : "#140e08";
-              octx2.fillText(city.name, lx, ly);
+              octx2.fillText(displayCityName, lx, ly);
             }
           }
 
@@ -2580,11 +2648,27 @@ export default function Globe3D({
       window.removeEventListener("pointerup", onPointerUp);
       dom.removeEventListener("wheel", onWheel);
       window.removeEventListener("resize", onResize);
+      unifiedRegions.geometry.dispose();
+      regionsMat.dispose();
+      borderPools.coastGeometry.dispose();
+      coastLineMat.dispose();
+      normalBorderGeo.dispose();
+      normalBorderMat.dispose();
+      highlightBorderGeo.dispose();
+      highlightBorderMat.dispose();
+      subRegionBorderGeo.dispose();
+      subRegionBorderMat.dispose();
+      for (const ce of canalEntries) {
+        ce.waterGeo.dispose();
+        ce.banksGeo.dispose();
+      }
+      canalWaterMat.dispose();
+      canalBankMat.dispose();
       trailGeo.dispose();
       trailMat.dispose();
       renderer.dispose();
     };
-  }, [meta, slices, lands, foamPolys, rippleLines, livePawnRef]);
+  }, [world, livePawnRef]);
 
   useEffect(() => {
     if (!zoomSignal || zoomSignal.seq === 0) return;
@@ -2606,136 +2690,283 @@ export default function Globe3D({
     }
   }, [cameraFrameSignal]);
 
-  // Update Physical Land Visibility & Lazily Build/Toggle Unified R = 1.0000 Country Meshes + Inland Borders
+  // Instant O(N) Vertex-Color + Dynamic Shared-Arc Border Update (<2ms per date change!)
   useEffect(() => {
     const sr = sceneRefs.current;
     if (!sr) return;
 
-    for (const entry of sr.landEntries) {
-      const vis =
-        currentTick >= entry.lp.startTick && currentTick <= entry.lp.endTick;
-      entry.mesh.visible = vis;
-      entry.coastLine.visible = vis;
-    }
+    const owners = world.getOwnersAtJdn(currentJdn);
+    const colArr = sr.regionsColorAttr.array as Float32Array;
+    const regionVis = new Uint8Array(world.regions.length);
 
-    const nextActiveIds = new Set<number>();
-    for (let i = 0; i < slices.length; i++) {
-      const s = slices[i];
-      if (currentTick < s.startTick || currentTick > s.endTick) continue;
-      nextActiveIds.add(s.id);
+    // Precompute linear RGB colors per polity (Three.js vertexColors are linear space!)
+    const tmpCol = new THREE.Color();
+    tmpCol.setHex(NEUTRAL_PARCHMENT_HEX);
+    const neutralR = tmpCol.r;
+    const neutralG = tmpCol.g;
+    const neutralB = tmpCol.b;
 
-      let cached = sr.sliceCache.get(s.id);
-      if (!cached) {
-        const kMeta = meta.kingdoms[s.kingdomId];
-        const { normalHex, selectedHex } = toAntiqueCountryColors(
-          getCountryColor(s.kingdomId, kMeta?.color)
-        );
-        const polyMeshes: THREE.Mesh[] = [];
-        const polyMats: THREE.MeshStandardMaterial[] = [];
-        const borderLines: THREE.LineSegments[] = [];
-        const borderMats: THREE.LineBasicMaterial[] = [];
+    tmpCol.setHex(STATELESS_LAND_HEX);
+    const statelessR = tmpCol.r;
+    const statelessG = tmpCol.g;
+    const statelessB = tmpCol.b;
 
-        for (let pIdx = 0; pIdx < s.rings.length; pIdx++) {
-          const pGeo = buildSphericalPolygonGeometry(
-            [s.rings[pIdx]],
-            MAP_SURFACE_R,
-            1.6
-          );
-          const pMat = new THREE.MeshStandardMaterial({
-            color: normalHex,
-            roughness: 1.0,
-            metalness: 0.0,
-            dithering: true,
-            depthWrite: false,
-            depthTest: true,
-          });
-          const pMesh = new THREE.Mesh(pGeo, pMat);
-          pMesh.renderOrder = 3;
-          sr.countriesGroup.add(pMesh);
-          polyMeshes.push(pMesh);
-          polyMats.push(pMat);
+    tmpCol.setHex(EDITOR_PAINTED_HEX);
+    const paintedR = tmpCol.r;
+    const paintedG = tmpCol.g;
+    const paintedB = tmpCol.b;
 
-          const inlandLines = s.polyMeta?.[pIdx]?.internalBorders;
-          const bGeo =
-            inlandLines !== undefined
-              ? buildSphericalPolylineGeometry(inlandLines, MAP_SURFACE_R)
-              : buildSphericalLineGeometry([s.rings[pIdx]], MAP_SURFACE_R);
+    const polityRgb = new Map<
+      number,
+      { nr: number; ng: number; nb: number; sr: number; sg: number; sb: number }
+    >();
+    const getPolityLinearRgb = (pid: number) => {
+      let cached = polityRgb.get(pid);
+      if (cached) return cached;
+      const pol = world.polities[pid];
+      const { normalHex, selectedHex } = toAntiqueCountryColors(
+        pol?.color || "#b88456"
+      );
+      tmpCol.setHex(normalHex);
+      const nr = tmpCol.r;
+      const ng = tmpCol.g;
+      const nb = tmpCol.b;
+      tmpCol.setHex(selectedHex);
+      cached = { nr, ng, nb, sr: tmpCol.r, sg: tmpCol.g, sb: tmpCol.b };
+      polityRgb.set(pid, cached);
+      return cached;
+    };
 
-          const bMat = new THREE.LineBasicMaterial({
-            color: 0x3b2414,
-            transparent: true,
-            opacity: 0.8,
-            depthWrite: false,
-            depthTest: true,
-          });
-          const bLine = new THREE.LineSegments(bGeo, bMat);
-          bLine.renderOrder = 4;
-          sr.countriesGroup.add(bLine);
-          borderLines.push(bLine);
-          borderMats.push(bMat);
+    // 1. Update vertex colors for every atomic region in a single pass
+    const visibleRegionsByPolity = new Map<number, number[]>();
+
+    for (let rid = 0; rid < world.regions.length; rid++) {
+      const vis = isRegionVisible(
+        rid,
+        owners,
+        countryVisibilityMode,
+        playerPolityId,
+        allowedEnclaveRegions
+      );
+      regionVis[rid] = vis ? 1 : 0;
+
+      const own = owners[rid];
+      let cr = neutralR;
+      let cg = neutralG;
+      let cb = neutralB;
+
+      if (highlightedRegionIds && highlightedRegionIds.has(rid)) {
+        cr = paintedR;
+        cg = paintedG;
+        cb = paintedB;
+      } else if (vis) {
+        if (own > 0) {
+          const rgb = getPolityLinearRgb(own);
+          const isSel =
+            countryVisibilityMode === "single_country_selected" &&
+            own === selectedPolityId;
+          cr = isSel ? rgb.sr : rgb.nr;
+          cg = isSel ? rgb.sg : rgb.ng;
+          cb = isSel ? rgb.sb : rgb.nb;
+          let arr = visibleRegionsByPolity.get(own);
+          if (!arr) {
+            arr = [];
+            visibleRegionsByPolity.set(own, arr);
+          }
+          arr.push(rid);
+        } else {
+          cr = statelessR;
+          cg = statelessG;
+          cb = statelessB;
         }
-
-        cached = {
-          slice: s,
-          polyMeshes,
-          polyMats,
-          borderLines,
-          borderMats,
-          normalHex,
-          selectedHex,
-        };
-        sr.sliceCache.set(s.id, cached);
       }
 
-      const isSelectedK =
-        countryVisibilityMode === "single_country_selected" &&
-        s.kingdomId === selectedKingdomId;
-      const isPlayerK = s.kingdomId === playerKingdomId;
-
-      for (let pIdx = 0; pIdx < cached.polyMeshes.length; pIdx++) {
-        const vis = isSlicePolyVisible(
-          s,
-          pIdx,
-          currentTick,
-          countryVisibilityMode,
-          playerKingdomId,
-          allowedEnclaveSlicePolys
-        );
-        cached.polyMeshes[pIdx].visible = vis;
-        cached.borderLines[pIdx].visible = vis;
-
-        if (vis) {
-          cached.polyMats[pIdx].color.setHex(
-            isSelectedK ? cached.selectedHex : cached.normalHex
-          );
-          cached.borderMats[pIdx].color.setHex(
-            isSelectedK || isPlayerK ? 0x8b261d : 0x3b2414
-          );
-          cached.borderMats[pIdx].opacity =
-            isSelectedK || isPlayerK ? 0.95 : 0.74;
+      const range = sr.regionRanges[rid];
+      if (range && range.count > 0) {
+        let p = range.start * 3;
+        const end = (range.start + range.count) * 3;
+        while (p < end) {
+          colArr[p] = cr;
+          colArr[p + 1] = cg;
+          colArr[p + 2] = cb;
+          p += 3;
         }
       }
     }
+    sr.regionsColorAttr.needsUpdate = true;
 
-    sr.activeRenderedSlices.forEach((oldId) => {
-      if (!nextActiveIds.has(oldId)) {
-        const oldCached = sr.sliceCache.get(oldId);
-        if (oldCached) {
-          for (const m of oldCached.polyMeshes) m.visible = false;
-          for (const b of oldCached.borderLines) b.visible = false;
+    // 2. Rebuild dynamic land border index buffers (ZERO internal borders within same polity!)
+    let normCount = 0;
+    let hiCount = 0;
+    let subCount = 0;
+    const normIdx = sr.normalBorderIdx;
+    const hiIdx = sr.highlightBorderIdx;
+    const subIdx = sr.subRegionBorderIdx;
+
+    for (let i = 0; i < sr.landArcRanges.length; i++) {
+      const arc = sr.landArcRanges[i];
+      const visL = regionVis[arc.left] === 1;
+      const visR = regionVis[arc.right] === 1;
+      if (!visL && !visR) continue;
+
+      const ownL = owners[arc.left];
+      const ownR = owners[arc.right];
+      const paintedDiff =
+        highlightedRegionIds != null &&
+        highlightedRegionIds.has(arc.left) !==
+          highlightedRegionIds.has(arc.right);
+
+      const isBoundary = visL !== visR || ownL !== ownR || paintedDiff;
+      if (!isBoundary) {
+        if (showSubRegionOutlines) {
+          const endV = arc.startVert + arc.vertCount;
+          for (let v = arc.startVert; v < endV; v++) {
+            subIdx[subCount++] = v;
+          }
+        }
+        continue;
+      }
+
+      const isHi =
+        visL !== visR ||
+        paintedDiff ||
+        (countryVisibilityMode === "single_country_selected" &&
+          (ownL === selectedPolityId || ownR === selectedPolityId)) ||
+        (playerPolityId > 0 &&
+          (ownL === playerPolityId || ownR === playerPolityId));
+
+      const targetBuf = isHi ? hiIdx : normIdx;
+      let cursor = isHi ? hiCount : normCount;
+      const endV = arc.startVert + arc.vertCount;
+      for (let v = arc.startVert; v < endV; v++) {
+        targetBuf[cursor++] = v;
+      }
+      if (isHi) hiCount = cursor;
+      else normCount = cursor;
+    }
+
+    sr.normalBorderAttr.needsUpdate = true;
+    sr.normalBorderGeo.setDrawRange(0, normCount);
+    sr.highlightBorderAttr.needsUpdate = true;
+    sr.highlightBorderGeo.setDrawRange(0, hiCount);
+    sr.subRegionBorderLine.visible = showSubRegionOutlines && subCount > 0;
+    if (showSubRegionOutlines) {
+      sr.subRegionBorderAttr.needsUpdate = true;
+      sr.subRegionBorderGeo.setDrawRange(0, subCount);
+    }
+
+    // 2b. Toggle open maritime canals (Suez, Panama, Kiel) visibly on/off by exact calendar date!
+    for (let i = 0; i < sr.canalEntries.length; i++) {
+      const ce = sr.canalEntries[i];
+      ce.group.visible = currentJdn >= ce.canal.openJdn;
+    }
+
+    // 3. Precompute Mainland-Anchored Country Label Positions (connected component centroid snapped to region)
+    const anchors: PolityLabelAnchor[] = [];
+    visibleRegionsByPolity.forEach((rids, pid) => {
+      const pol = world.polities[pid];
+      if (!pol || rids.length === 0) return;
+
+      const ridSet = new Set(rids);
+      const visited = new Set<number>();
+      let bestComp: number[] = [];
+      let bestCompArea = -1;
+
+      for (const startRid of rids) {
+        if (visited.has(startRid)) continue;
+        const comp: number[] = [];
+        let compArea = 0;
+        const queue = [startRid];
+        visited.add(startRid);
+        let qi = 0;
+        while (qi < queue.length) {
+          const cur = queue[qi++];
+          comp.push(cur);
+          compArea += world.regions[cur]?.area || 0;
+          const adj = world.adjacencies.get(cur);
+          if (adj) {
+            for (let k = 0; k < adj.length; k++) {
+              const nb = adj[k].to;
+              if (ridSet.has(nb) && !visited.has(nb)) {
+                visited.add(nb);
+                queue.push(nb);
+              }
+            }
+          }
+        }
+        if (compArea > bestCompArea) {
+          bestCompArea = compArea;
+          bestComp = comp;
         }
       }
+
+      if (bestComp.length === 0) return;
+
+      // Anchor around the largest region in the mainland component to stay antimeridian-safe
+      let refReg = world.regions[bestComp[0]];
+      for (let i = 1; i < bestComp.length; i++) {
+        const reg = world.regions[bestComp[i]];
+        if (reg.area > refReg.area) refReg = reg;
+      }
+
+      const refLng = refReg.label[0];
+      let sumLat = 0;
+      let sumLngOff = 0;
+      let sumArea = 0;
+      for (const rid of bestComp) {
+        const reg = world.regions[rid];
+        const w = Math.max(0.01, reg.area);
+        let dLng = reg.label[0] - refLng;
+        if (dLng > 180) dLng -= 360;
+        if (dLng < -180) dLng += 360;
+        sumLat += reg.label[1] * w;
+        sumLngOff += dLng * w;
+        sumArea += w;
+      }
+      const cLat = sumLat / Math.max(1e-6, sumArea);
+      let cLng = refLng + sumLngOff / Math.max(1e-6, sumArea);
+      if (cLng > 180) cLng -= 360;
+      if (cLng < -180) cLng += 360;
+
+      // Snap label to the mainland component region closest to weighted centroid (always on land!)
+      let snapReg = refReg;
+      let bestDistSq = Infinity;
+      for (const rid of bestComp) {
+        const reg = world.regions[rid];
+        let dLng = reg.label[0] - cLng;
+        if (dLng > 180) dLng -= 360;
+        if (dLng < -180) dLng += 360;
+        const dLat = reg.label[1] - cLat;
+        const d2 = dLng * dLng + dLat * dLat;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          snapReg = reg;
+        }
+      }
+
+      anchors.push({
+        polityId: pid,
+        name: pol.name,
+        lat: snapReg.label[1],
+        lng: snapReg.label[0],
+        areaDeg2: bestCompArea,
+        isSelected:
+          countryVisibilityMode === "single_country_selected" &&
+          pid === selectedPolityId,
+      });
     });
-    sr.activeRenderedSlices = nextActiveIds;
+
+    anchors.sort((a, b) => b.areaDeg2 - a.areaDeg2);
+    polityLabelAnchorsRef.current = anchors;
   }, [
-    meta,
-    slices,
-    lands,
-    currentTick,
+    world,
+    currentJdn,
     countryVisibilityMode,
-    selectedKingdomId,
-    playerKingdomId,
-    allowedEnclaveSlicePolys,
+    selectedPolityId,
+    playerPolityId,
+    allowedEnclaveRegions,
+    highlightedRegionIds,
+    showSubRegionOutlines,
   ]);
 
   // Update Start & Destination 3D Wax Pins
@@ -2743,8 +2974,8 @@ export default function Globe3D({
     const sr = sceneRefs.current;
     if (!sr) return;
 
-    if (showStartPin && startCityId !== null && meta.cities[startCityId]) {
-      const c = meta.cities[startCityId];
+    if (showStartPin && startCityId !== null && world.cities[startCityId]) {
+      const c = world.cities[startCityId];
       const [x, y, z] = latLngToVec3(c.lat, c.lng, MINIATURE_SURFACE_R);
       sr.startPin.position.set(x, y, z);
       sr.startPin.lookAt(x * 2, y * 2, z * 2);
@@ -2753,8 +2984,8 @@ export default function Globe3D({
       sr.startPin.visible = false;
     }
 
-    if (destCityId !== null && meta.cities[destCityId]) {
-      const c = meta.cities[destCityId];
+    if (destCityId !== null && world.cities[destCityId]) {
+      const c = world.cities[destCityId];
       const [x, y, z] = latLngToVec3(c.lat, c.lng, MINIATURE_SURFACE_R);
       sr.destPin.position.set(x, y, z);
       sr.destPin.lookAt(x * 2, y * 2, z * 2);
@@ -2762,7 +2993,7 @@ export default function Globe3D({
     } else {
       sr.destPin.visible = false;
     }
-  }, [meta, startCityId, showStartPin, destCityId]);
+  }, [world, startCityId, showStartPin, destCityId]);
 
   return (
     <div id="globe-viewport" className="absolute inset-0 w-full h-full">

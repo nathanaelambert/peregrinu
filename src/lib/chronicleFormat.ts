@@ -1,27 +1,23 @@
-import { getKingdomDisplayName } from "./countryEras";
-import { tickToDateInfo } from "./geography";
-import { WorldMetaData } from "./solver";
+import { formatAtlasDate, getCityDisplayName } from "./geography";
 import { ChronicleEntry } from "./types";
+import { WorldModel } from "./worldModel";
 
 /**
- * Formats a tick as "Season Year" (e.g. "Summer 1947").
+ * Formats a JDN as exact human atlas date: "14 Jun 1940".
  */
-export function formatSettlementEndDate(tick: number): string {
-  const d = tickToDateInfo(tick);
-  return `${d.seasonName} ${d.year}`;
+export function formatSettlementEndDate(jdn: number): string {
+  return formatAtlasDate(jdn);
 }
 
 /**
- * Normalizes any chronicle array (including legacy saved rooms) into strictly
- * the 3 concise event types, merging coinciding settlement_end + country_switch
- * into a single event:
+ * Normalizes chronicle entries into strictly the 3 concise 1-day event formats:
  *  - arrival:        "City, Country"                        (e.g. "Paris, France")
- *  - settlement_end: "Season Year"                          (e.g. "Summer 1947")
- *  - country_switch: "Season Year: Old Country → New Country" (e.g. "Winter 1930: France → Germany")
+ *  - settlement_end: "14 Jun 1940"                          (same country after settle)
+ *  - country_switch: "14 Jun 1940: France → German Reich"   (merged settle + country switch)
  */
 export function normalizeChronicleEntries(
   entries: ChronicleEntry[],
-  meta?: WorldMetaData | null
+  world?: WorldModel | null
 ): ChronicleEntry[] {
   const out: ChronicleEntry[] = [];
 
@@ -29,40 +25,37 @@ export function normalizeChronicleEntries(
     const e = entries[i];
     if (!e) continue;
 
-    const txt = (e.text || "").trim();
-    const kName = getKingdomDisplayName(
-      e.kingdomId,
-      e.tick,
-      meta?.kingdoms[e.kingdomId]?.name
-    );
-    const cityName =
-      e.cityId !== undefined && meta?.cities[e.cityId]
-        ? meta.cities[e.cityId].name
-        : "";
+    const pName = world?.polities[e.polityId]?.name || "";
+    const cityObj =
+      e.cityId !== undefined && world?.cities[e.cityId]
+        ? world.cities[e.cityId]
+        : null;
+    const cityName = cityObj ? getCityDisplayName(cityObj, e.jdn) : "";
 
-    // If a settlement_end is immediately followed by a country_switch at the same tick, merge into one event!
     if (e.kind === "settlement_end") {
       const next = entries[i + 1];
       if (
         next &&
         next.kind === "country_switch" &&
-        next.tick === e.tick &&
+        next.jdn === e.jdn &&
         !next.text.includes(":")
       ) {
         out.push({
           ...next,
           kind: "country_switch",
-          text: `${e.text}: ${next.text}`,
+          text: `${formatSettlementEndDate(e.jdn)}: ${next.text}`,
         });
         i++;
         continue;
       }
-      out.push(e);
+      out.push({
+        ...e,
+        text: formatSettlementEndDate(e.jdn),
+      });
       continue;
     }
 
     if (e.kind === "country_switch") {
-      // Ensure merged format if a standalone switch lacks date prefix when pawnState === "house"
       out.push(e);
       continue;
     }
@@ -70,65 +63,24 @@ export function normalizeChronicleEntries(
     if (e.kind === "arrival") {
       out.push({
         ...e,
-        text: cityName && kName ? `${cityName}, ${kName}` : e.text,
+        text: cityName && pName ? `${cityName}, ${pName}` : e.text,
       });
       continue;
     }
 
-    // Detect legacy settlement entry (with optional "Old -> New" or "Old → New" switch)
-    if (
-      e.pawnState === "house" ||
-      txt.toLowerCase().includes("settled in")
-    ) {
-      const dateText = formatSettlementEndDate(e.tick);
-      const switchMatch = txt.match(/:\s*([^:]+?)\s*(?:→|->)\s*(.+)$/);
-      if (switchMatch) {
-        const oldC = switchMatch[1].trim();
-        const newC = switchMatch[2].trim();
-        if (oldC && newC && oldC !== newC) {
-          out.push({
-            ...e,
-            kind: "country_switch",
-            text: `${dateText}: ${oldC} → ${newC}`,
-          });
-          continue;
-        }
+    // Fallback normalization
+    if (e.pawnState === "house") {
+      const dTxt = formatSettlementEndDate(e.jdn);
+      if (e.text.includes("→")) {
+        out.push({ ...e, kind: "country_switch" });
+      } else {
+        out.push({ ...e, kind: "settlement_end", text: dTxt });
       }
-      out.push({
-        ...e,
-        kind: "settlement_end",
-        text: dateText,
-      });
-      continue;
-    }
-
-    // Legacy trip arrival
-    if (cityName && kName) {
-      out.push({
-        ...e,
-        kind: "arrival",
-        text: `${cityName}, ${kName}`,
-      });
-    } else if (cityName) {
-      out.push({
-        ...e,
-        kind: "arrival",
-        text: cityName,
-      });
     } else {
-      const cleaned = txt
-        .replace(/^\d{4}\s*[·-]\s*\w+:\s*/i, "")
-        .replace(
-          /^(?:Depart|Arrived in|Made landfall at|Travel \d+ km overland to|Sail \d+ km from .+? to)\s+/i,
-          ""
-        )
-        .replace(/\s*\(via [^)]+\)\s*$/i, "")
-        .replace(/\s*\(([^)]+)\)\s*$/, ", $1")
-        .trim();
       out.push({
         ...e,
         kind: "arrival",
-        text: cleaned || txt,
+        text: cityName && pName ? `${cityName}, ${pName}` : e.text,
       });
     }
   }

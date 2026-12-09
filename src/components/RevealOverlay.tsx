@@ -13,25 +13,28 @@ import {
   Trophy,
 } from "lucide-react";
 import { normalizeChronicleEntries } from "@/lib/chronicleFormat";
-import { getCountryColor } from "@/lib/countryColors";
-import { getKingdomDisplayName } from "@/lib/countryEras";
-import { tickToDateInfo } from "@/lib/geography";
-import { WorldMetaData } from "@/lib/solver";
+import {
+  daysToTimePoints,
+  daysToYears,
+  formatAtlasDate,
+  getCityDisplayName,
+} from "@/lib/geography";
 import {
   ChronicleEntry,
   PlayerRoundSubmission,
   RoomState,
   RoundSpec,
 } from "@/lib/types";
+import { WorldModel } from "@/lib/worldModel";
 
 interface RevealOverlayProps {
   room: RoomState;
-  meta: WorldMetaData;
+  world: WorldModel;
   playerId: string;
   roundSpec: RoundSpec;
   isCinematicPlaying: boolean;
-  displayedTick: number;
-  currentKingdomId: string;
+  displayedJdn: number;
+  currentPolityId: number;
   replayingPathId: string | null;
   replayingPathLabel: string;
   selectedPathId: string | null;
@@ -47,12 +50,12 @@ interface RevealOverlayProps {
 
 export default function RevealOverlay({
   room,
-  meta,
+  world,
   playerId,
   roundSpec,
   isCinematicPlaying,
-  displayedTick,
-  currentKingdomId,
+  displayedJdn,
+  currentPolityId,
   replayingPathId,
   replayingPathLabel,
   selectedPathId,
@@ -68,8 +71,14 @@ export default function RevealOverlay({
   const isHost = Boolean(
     room.players.find((p) => p.id === playerId)?.isHost
   );
-  const startCity = meta.cities[roundSpec.startCityId];
-  const destCity = meta.cities[roundSpec.destCityId];
+  const startCity = world.cities[roundSpec.startCityId];
+  const destCity = world.cities[roundSpec.destCityId];
+  const startName = startCity
+    ? getCityDisplayName(startCity, roundSpec.startJdn)
+    : "Start";
+  const destName = destCity
+    ? getCityDisplayName(destCity, displayedJdn)
+    : "Destination";
 
   const roundSubsObj = room.submissions[room.currentRound] || {};
   const sortedSubs: PlayerRoundSubmission[] = Object.values(roundSubsObj).sort(
@@ -191,14 +200,8 @@ export default function RevealOverlay({
 
   /* Sleek non-blocking header bar while replaying any route (synced live with replay date & realm!) */
   if (isCinematicPlaying) {
-    const replayDate = tickToDateInfo(displayedTick);
-    const replayRealmName = currentKingdomId
-      ? getKingdomDisplayName(
-          currentKingdomId,
-          displayedTick,
-          meta.kingdoms[currentKingdomId]?.name
-        )
-      : "";
+    const replayPolity =
+      currentPolityId > 0 ? world.polities[currentPolityId] : null;
     return (
       <div
         id="replay-hud-bar"
@@ -213,7 +216,7 @@ export default function RevealOverlay({
               Round {room.currentRound} · Expedition Replay
             </div>
             <div className="font-serif-atlas text-sm font-bold text-[#23170e]">
-              {replayingPathLabel} ({startCity?.name} → {destCity?.name})
+              {replayingPathLabel} ({startName} → {destName})
             </div>
           </div>
           <div className="h-7 w-px bg-[#856b49]/50" />
@@ -222,9 +225,9 @@ export default function RevealOverlay({
               id="replay-hud-date-badge"
               className="font-mono font-bold text-[#23170e] bg-[#e6d6b0] border border-[#856b49] px-2 py-0.5"
             >
-              {replayDate.seasonName} {replayDate.year}
+              {formatAtlasDate(displayedJdn)}
             </span>
-            {replayRealmName && (
+            {replayPolity && (
               <span
                 id="replay-hud-realm-badge"
                 className="inline-flex items-center gap-1.5 font-semibold text-[#23170e]"
@@ -232,13 +235,10 @@ export default function RevealOverlay({
                 <span
                   className="w-2.5 h-2.5 border border-[#23170e] shrink-0"
                   style={{
-                    backgroundColor: getCountryColor(
-                      currentKingdomId,
-                      meta.kingdoms[currentKingdomId]?.color
-                    ),
+                    backgroundColor: replayPolity.color || "#8c7a5b",
                   }}
                 />
-                <span>{replayRealmName}</span>
+                <span>{replayPolity.name}</span>
               </span>
             )}
           </div>
@@ -263,9 +263,11 @@ export default function RevealOverlay({
       ? "#1f4b66"
       : inspectedPlayerSub.playerColor
     : "#9c6b19";
-  const detailYears = inspectedPlayerSub
-    ? inspectedPlayerSub.yearsElapsed
-    : roundSpec.bestPath.yearsElapsed;
+  const detailDays = inspectedPlayerSub
+    ? inspectedPlayerSub.daysElapsed
+    : roundSpec.bestPath.daysElapsed;
+  const detailYears = daysToYears(detailDays);
+  const detailTimePts = daysToTimePoints(detailDays);
   const detailLand = inspectedPlayerSub
     ? inspectedPlayerSub.landKm
     : roundSpec.bestPath.landKm;
@@ -287,17 +289,17 @@ export default function RevealOverlay({
               ];
             return {
               text: s,
-              tick: pt?.tick ?? roundSpec.startTick,
+              jdn: pt?.jdn ?? roundSpec.startJdn,
               lat: pt?.lat ?? startCity.lat,
               lng: pt?.lng ?? startCity.lng,
               medium: pt?.medium ?? "land",
               pawnState: pt?.pawnState ?? "stagecoach",
-              kingdomId: pt?.kingdomId ?? "",
+              polityId: pt?.polityId ?? 0,
               cityId: pt?.cityId,
             };
           })
       : roundSpec.bestPath.chronicle || [],
-    meta
+    world
   );
 
   return (
@@ -315,7 +317,7 @@ export default function RevealOverlay({
             Round {room.currentRound} of {room.totalRounds} Ledger
           </div>
           <h3 className="font-serif-atlas text-lg font-bold text-[#23170e]">
-            {startCity?.name} → {destCity?.name}
+            {startName} → {destName}
           </h3>
         </div>
 
@@ -499,10 +501,10 @@ export default function RevealOverlay({
           >
             <Hourglass className="w-3.5 h-3.5 text-[#8b261d] mx-auto mb-0.5" />
             <div className="font-mono text-xs font-bold text-[#23170e]">
-              {detailYears} yr
+              {detailYears.toFixed(1)} yr
             </div>
             <div className="text-[10px] text-[#574430]">
-              {Math.round(detailYears * 1000).toLocaleString()} pts
+              {Math.round(detailTimePts).toLocaleString()} pts
             </div>
           </div>
           <div

@@ -9,7 +9,7 @@ import React, {
 } from "react";
 import {
   BookOpen,
-  Check,
+  Calendar,
   CheckCircle2,
   Compass,
   Crosshair,
@@ -17,6 +17,7 @@ import {
   Home,
   Hourglass,
   LogOut,
+  Map as MapIcon,
   Minus,
   Mountain,
   Plus,
@@ -38,64 +39,55 @@ import Globe3D, {
 import LobbyOverlay from "./LobbyOverlay";
 import MobileJoystick, { HelmVector } from "./MobileJoystick";
 import RevealOverlay from "./RevealOverlay";
-import TimelineBar from "./TimelineBar";
 import { normalizeChronicleEntries } from "@/lib/chronicleFormat";
-import { getCountryColor } from "@/lib/countryColors";
-import { getKingdomDisplayName } from "@/lib/countryEras";
+import { loadClientWorld, LoadedClientWorld } from "@/lib/clientDataLoader";
 import {
-  computeCurrentEnclave,
-  computeKingdomCameraFrame,
-  loadClientWorld,
-  LoadedClientWorld,
-} from "@/lib/clientDataLoader";
-import {
-  cityStateAtTick,
+  daysToTimePoints,
+  daysToYears,
+  formatAtlasDate,
+  getCityDisplayName,
   haversineKm,
   initialBearingRad,
+  isoToJdn,
   landPointsPerKm,
-  pointInRing,
-  pointInSlice,
   seaPointsPerKm,
   stepLatLng,
-  tickToDateInfo,
-  TOTAL_TICKS,
 } from "@/lib/geography";
 import {
   ChronicleEntry,
   CompactPathPoint,
   GameMode,
-  HistoricalCity,
   PawnVisualState,
-  PhysicalLandPolygon,
   PlayerRoundSubmission,
   RoomState,
-  TerritorySlice,
   TravelMedium,
+  WorldCity,
 } from "@/lib/types";
+import { SettleEventCandidate, WorldModel } from "@/lib/worldModel";
 
 type ActiveSelection =
   | { kind: "player" }
   | { kind: "city"; cityId: number }
-  | { kind: "country"; kingdomId: string }
+  | { kind: "country"; polityId: number }
   | { kind: "none" };
 
 type SavedPlayerAction =
   | { mode: "menu" }
   | { mode: "wander"; moving: boolean }
   | { mode: "sail"; moving: boolean }
-  | { mode: "settle"; targetTick: number };
+  | { mode: "settle"; targetEvent: SettleEventCandidate | null };
 
 interface JourneySnapshot {
-  tick: number;
+  jdn: number;
   lat: number;
   lng: number;
   bearingRad: number;
   medium: TravelMedium;
   pawnState: PawnVisualState;
   isSettledInCity: boolean;
-  kingdomId: string;
+  polityId: number;
   currentCityId: number | null;
-  yearsElapsed: number;
+  daysElapsed: number;
   landKm: number;
   seaKm: number;
   totalPoints: number;
@@ -116,11 +108,13 @@ interface QuickTransitSpec {
   durationMs: number;
   transitPawn: PawnVisualState;
   medium: TravelMedium;
-  tick: number;
-  kingdomId: string;
+  jdn: number;
+  polityId: number;
   finalCityId?: number;
   onComplete: () => void;
 }
+
+const DEFAULT_LOBBY_JDN = isoToJdn("1914-06-28");
 
 function getOrCreatePlayerId(): string {
   if (typeof window === "undefined") return "ssr";
@@ -135,114 +129,39 @@ function getOrCreatePlayerId(): string {
   return pid;
 }
 
-function isPointOnPhysicalLand(
-  lng: number,
-  lat: number,
-  tick: number,
-  lands: PhysicalLandPolygon[]
-): boolean {
-  for (let i = 0; i < lands.length; i++) {
-    const lp = lands[i];
-    if (tick < lp.startTick || tick > lp.endTick) continue;
-    const b = lp.bbox;
-    if (lng < b[0] || lng > b[2] || lat < b[1] || lat > b[3]) continue;
-    for (let p = 0; p < lp.rings.length; p++) {
-      const poly = lp.rings[p];
-      if (!poly.length) continue;
-      if (pointInRing(lng, lat, poly[0])) {
-        let inHole = false;
-        for (let h = 1; h < poly.length; h++) {
-          if (pointInRing(lng, lat, poly[h])) {
-            inHole = true;
-            break;
-          }
-        }
-        if (!inHole) return true;
-      }
-    }
-  }
-  return false;
-}
-
-/** Checks if (lng, lat) lies inside any active territory polygon of `kingdomId` at `tick` */
-function isPointInAuthorizedKingdom(
-  lng: number,
-  lat: number,
-  kingdomId: string,
-  tick: number,
-  slices: TerritorySlice[]
-): boolean {
-  for (let i = 0; i < slices.length; i++) {
-    const s = slices[i];
-    if (
-      s.kingdomId === kingdomId &&
-      tick >= s.startTick &&
-      tick <= s.endTick &&
-      pointInSlice(lng, lat, s)
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Finds the nearest valid point inside `kingdomId`'s territory polygon around (lat, lng).
- * Prevents coastal/border cities whose pin lies slightly outside the simplified country
- * polygon (e.g. Chalkida on the Euripus Strait) from trapping the stagecoach.
- */
-function findNearestAuthorizedLandPoint(
-  lat: number,
-  lng: number,
-  kingdomId: string,
-  tick: number,
-  slices: TerritorySlice[],
-  preferredBearing?: number
-): { lat: number; lng: number } | null {
-  if (isPointInAuthorizedKingdom(lng, lat, kingdomId, tick, slices)) {
-    return { lat, lng };
-  }
-  const baseBrg = preferredBearing ?? 0;
-  const angleSteps = 36;
-  for (const rKm of [1.5, 3, 5, 8, 12, 18, 28, 45, 70]) {
-    for (let k = 0; k < angleSteps; k++) {
-      // Check preferred direction first, fanning out symmetrically ±10 deg, ±20 deg, ...
-      const idx = k === 0 ? 0 : k % 2 === 1 ? Math.ceil(k / 2) : -k / 2;
-      const brg = baseBrg + (idx * Math.PI * 2) / angleSteps;
-      const cand = stepLatLng(lat, lng, brg, rKm);
-      if (
-        isPointInAuthorizedKingdom(cand.lng, cand.lat, kingdomId, tick, slices)
-      ) {
-        return cand;
-      }
-    }
-  }
-  return null;
-}
-
-/** Finds nearest valid water coordinate just off `city` so embarking into a boat never places a boat on dry land */
+/** Finds nearest valid water coordinate directly off `city`'s own coast so a ship NEVER spawns on dry land or across a peninsula */
 function findNearestHarborWater(
-  city: HistoricalCity,
-  tick: number,
-  world: LoadedClientWorld
+  city: WorldCity,
+  loaded: LoadedClientWorld
 ): { lat: number; lng: number } {
-  const hint = world.seaRouter.getHarborWaterPoint(city);
-  if (!isPointOnPhysicalLand(hint[1], hint[0], tick, world.lands)) {
+  const wm = loaded.world;
+  const hint = loaded.seaRouter.getHarborWaterPoint(city);
+  const hintDistKm = haversineKm(city.lat, city.lng, hint[0], hint[1]);
+  // Only accept precomputed harbor hint if it is on water AND genuinely local (<= 45 km of city!)
+  if (hintDistKm <= 45 && !wm.isPointOnLand(hint[1], hint[0])) {
     return { lat: hint[0], lng: hint[1] };
   }
-  if (!isPointOnPhysicalLand(city.lng, city.lat, tick, world.lands)) {
+  if (!wm.isPointOnLand(city.lng, city.lat)) {
     return { lat: city.lat, lng: city.lng };
   }
-  for (const rKm of [6, 14, 26, 42, 65, 88]) {
-    for (let a = 0; a < 24; a++) {
-      const brg = (a * Math.PI * 2) / 24;
+  // Concentric fine-ring search around city for the closest immediate coastal water
+  for (const rKm of [3, 6, 10, 15, 22, 32, 44, 65]) {
+    for (let a = 0; a < 36; a++) {
+      const brg = (a * Math.PI * 2) / 36;
       const cand = stepLatLng(city.lat, city.lng, brg, rKm);
-      if (!isPointOnPhysicalLand(cand.lng, cand.lat, tick, world.lands)) {
+      if (!wm.isPointOnLand(cand.lng, cand.lat)) {
         return cand;
       }
     }
   }
   return { lat: city.lat, lng: city.lng };
+}
+
+function getPolityDisplayName(world: WorldModel, polityId: number): string {
+  if (polityId > 0 && world.polities[polityId]) {
+    return world.polities[polityId].name;
+  }
+  return "Unclaimed Land";
 }
 
 export default function PeregrinuGame() {
@@ -259,16 +178,16 @@ export default function PeregrinuGame() {
   const [busy, setBusy] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [previewTick, setPreviewTick] = useState<number>((1914 - 1886) * 4 + 2);
-  const [scoutTick, setScoutTick] = useState<number | null>(null);
-  const [journeyTick, setJourneyTick] = useState<number>((1914 - 1886) * 4 + 2);
+  const [previewJdn, setPreviewJdn] = useState<number>(DEFAULT_LOBBY_JDN);
+  const [scoutJdn, setScoutJdn] = useState<number | null>(null);
+  const [journeyJdn, setJourneyJdn] = useState<number>(DEFAULT_LOBBY_JDN);
 
   const [hudLat, setHudLat] = useState<number>(48.8566);
   const [hudLng, setHudLng] = useState<number>(2.3522);
   const [medium, setMedium] = useState<TravelMedium>("land");
   const [pawnState, setPawnState] = useState<PawnVisualState>("stagecoach");
   const [isSettledInCity, setIsSettledInCity] = useState<boolean>(false);
-  const [kingdomId, setKingdomId] = useState<string>("220");
+  const [polityId, setPolityId] = useState<number>(0);
   const [currentCityId, setCurrentCityId] = useState<number | null>(null);
 
   const [selection, setSelection] = useState<ActiveSelection>({
@@ -278,7 +197,7 @@ export default function PeregrinuGame() {
     mode: "menu",
   });
 
-  const [yearsElapsed, setYearsElapsed] = useState<number>(0);
+  const [daysElapsed, setDaysElapsed] = useState<number>(0);
   const [landKm, setLandKm] = useState<number>(0);
   const [seaKm, setSeaKm] = useState<number>(0);
   const [totalPoints, setTotalPoints] = useState<number>(0);
@@ -431,25 +350,28 @@ export default function PeregrinuGame() {
     return false;
   }, [room, selection, isSettledInCity, currentCityId]);
 
-  const displayedTick = useMemo(() => {
-    if (!room || room.status === "lobby") return previewTick;
-    if (scoutTick !== null) return scoutTick;
+  const displayedJdn = useMemo(() => {
+    if (!room || room.status === "lobby") return previewJdn;
+    if (scoutJdn !== null) return scoutJdn;
     if (
       isPlayerEffectivelySelected &&
       playerAction.mode === "settle" &&
-      room.status === "playing"
+      room.status === "playing" &&
+      playerAction.targetEvent
     ) {
-      return playerAction.targetTick;
+      return playerAction.targetEvent.jdn;
     }
-    return journeyTick;
+    return journeyJdn;
   }, [
     room,
-    previewTick,
-    scoutTick,
+    previewJdn,
+    scoutJdn,
     isPlayerEffectivelySelected,
     playerAction,
-    journeyTick,
+    journeyJdn,
   ]);
+
+  const yearsElapsed = daysToYears(daysElapsed);
 
   const currentRoundSpec = useMemo(() => {
     if (!room || room.currentRound < 1) return null;
@@ -478,7 +400,10 @@ export default function PeregrinuGame() {
       const payload: Partial<PlayerRoundSubmission> = {
         reachedDestination: override.reachedDestination ?? reachedDest,
         lockedIn: override.lockedIn ?? lockedIn,
-        yearsElapsed: override.yearsElapsed ?? Number(yearsElapsed.toFixed(2)),
+        daysElapsed: override.daysElapsed ?? daysElapsed,
+        yearsElapsed:
+          override.yearsElapsed ??
+          Number(daysToYears(override.daysElapsed ?? daysElapsed).toFixed(2)),
         landKm: Math.round(override.landKm ?? ph.landKm),
         seaKm: Math.round(override.seaKm ?? ph.seaKm),
         totalPoints: Math.round(override.totalPoints ?? ph.totalPoints),
@@ -510,7 +435,7 @@ export default function PeregrinuGame() {
         // Ignore transient network hiccup
       }
     },
-    [room, playerId, reachedDest, lockedIn, yearsElapsed]
+    [room, playerId, reachedDest, lockedIn, daysElapsed]
   );
 
   // Periodically save partial/incomplete progress so every player's path can ALWAYS be replayed even if incomplete!
@@ -529,12 +454,13 @@ export default function PeregrinuGame() {
     if (!world || !room || room.status !== "playing" || !currentRoundSpec) {
       return;
     }
-    const rKey = `${room.code}:R${room.currentRound}:${currentRoundSpec.startTick}`;
+    const rKey = `${room.code}:R${room.currentRound}:${currentRoundSpec.startJdn}`;
     if (initializedRoundKeyRef.current === rKey) return;
     initializedRoundKeyRef.current = rKey;
 
-    const startCity = world.meta.cities[currentRoundSpec.startCityId];
-    // Safety guard: if server world-meta.json was regenerated while this browser tab was open,
+    const wm = world.world;
+    const startCity = wm.cities[currentRoundSpec.startCityId];
+    // Safety guard: if server bundles were regenerated while this browser tab was open,
     // reload client world datasets immediately so client & server city IDs never disagree!
     const bp0 = currentRoundSpec.bestPath?.path?.[0];
     if (
@@ -549,33 +475,33 @@ export default function PeregrinuGame() {
       return;
     }
 
-    const startSt = cityStateAtTick(startCity, currentRoundSpec.startTick);
-    const kName = getKingdomDisplayName(
-      startSt.k,
-      currentRoundSpec.startTick,
-      world.meta.kingdoms[startSt.k]?.name
+    const startPid = wm.getCityOwnerAt(startCity.id, currentRoundSpec.startJdn);
+    const pName = getPolityDisplayName(wm, startPid);
+    const startCityName = getCityDisplayName(
+      startCity,
+      currentRoundSpec.startJdn
     );
 
-    const startText = `${startCity.name}, ${kName}`;
+    const startText = `${startCityName}, ${pName}`;
     const initPt: CompactPathPoint = {
       lat: startCity.lat,
       lng: startCity.lng,
-      tick: currentRoundSpec.startTick,
+      jdn: currentRoundSpec.startJdn,
       medium: "land",
       pawnState: "stagecoach",
-      kingdomId: startSt.k,
+      polityId: startPid,
       cityId: startCity.id,
       event: startText,
     };
     const initChr: ChronicleEntry = {
       kind: "arrival",
       text: startText,
-      tick: currentRoundSpec.startTick,
+      jdn: currentRoundSpec.startJdn,
       lat: startCity.lat,
       lng: startCity.lng,
       medium: "land",
       pawnState: "stagecoach",
-      kingdomId: startSt.k,
+      polityId: startPid,
       cityId: startCity.id,
     };
 
@@ -602,18 +528,18 @@ export default function PeregrinuGame() {
     };
 
     quickTransitRef.current = null;
-    setJourneyTick(currentRoundSpec.startTick);
-    setScoutTick(null);
+    setJourneyJdn(currentRoundSpec.startJdn);
+    setScoutJdn(null);
     setHudLat(startCity.lat);
     setHudLng(startCity.lng);
     setMedium("land");
     setPawnState("stagecoach");
     setIsSettledInCity(false);
-    setKingdomId(startSt.k);
+    setPolityId(startPid);
     setCurrentCityId(startCity.id);
     setSelection({ kind: "player" });
     setPlayerAction({ mode: "menu" });
-    setYearsElapsed(0);
+    setDaysElapsed(0);
     setLandKm(0);
     setSeaKm(0);
     setTotalPoints(0);
@@ -709,12 +635,12 @@ export default function PeregrinuGame() {
                   rawPts[Math.min(idx, Math.max(0, rawPts.length - 1))];
                 return {
                   text: s,
-                  tick: p?.tick ?? currentRoundSpec.startTick,
+                  jdn: p?.jdn ?? currentRoundSpec.startJdn,
                   lat: p?.lat ?? 0,
                   lng: p?.lng ?? 0,
                   medium: p?.medium ?? "land",
                   pawnState: p?.pawnState ?? "stagecoach",
-                  kingdomId: p?.kingdomId ?? "",
+                  polityId: p?.polityId ?? 0,
                   cityId: p?.cityId,
                 };
               });
@@ -727,7 +653,7 @@ export default function PeregrinuGame() {
       );
       if (validPts.length === 0) return;
 
-      const normalizedChr = normalizeChronicleEntries(rawChr, world?.meta);
+      const normalizedChr = normalizeChronicleEntries(rawChr, world?.world);
       replayDataRef.current = { pts: validPts, chronicle: normalizedChr };
       const firstPt = validPts[0];
       livePawnRef.current = {
@@ -737,11 +663,11 @@ export default function PeregrinuGame() {
         pawnState: firstPt.pawnState || (firstPt.medium === "sea" ? "boat" : "stagecoach"),
         speedRatio: 0,
       };
-      setJourneyTick(firstPt.tick);
-      if (firstPt.kingdomId) setKingdomId(firstPt.kingdomId);
+      setJourneyJdn(firstPt.jdn);
+      if (firstPt.polityId > 0) setPolityId(firstPt.polityId);
       setMedium(firstPt.medium);
       setSelection({ kind: "none" });
-      setScoutTick(null);
+      setScoutJdn(null);
       setActiveChronicleIdx(null);
       setReplayingPathId(targetPathId);
       setReplayingPathLabel(label);
@@ -753,7 +679,7 @@ export default function PeregrinuGame() {
       setReplayRunSeq((seq) => seq + 1);
       setIsCinematicPlaying(true);
     },
-    [room, currentRoundSpec, playerId, frameCamera]
+    [room, currentRoundSpec, playerId, frameCamera, world]
   );
 
   useEffect(() => {
@@ -772,19 +698,25 @@ export default function PeregrinuGame() {
       return;
     }
 
-    const spawnFloatingAt = (text: string, lat: number, lng: number) => {
+    const spawnFloatingAt = (
+      text: string,
+      lat: number,
+      lng: number,
+      durationMs = 3800,
+      replace = false
+    ) => {
       const id = floatingIdSeqRef.current++;
-      setFloatingEvents((prev) => [
-        ...prev.slice(-8),
-        {
-          id,
-          text,
-          lat,
-          lng,
-          spawnedAtMs: performance.now(),
-          durationMs: 3800,
-        },
-      ]);
+      const nextEv: FloatingGlobeEvent = {
+        id,
+        text,
+        lat,
+        lng,
+        spawnedAtMs: performance.now(),
+        durationMs,
+      };
+      setFloatingEvents((prev) =>
+        replace ? [nextEv] : [...prev.slice(-8), nextEv]
+      );
     };
 
     if (pts.length === 1) {
@@ -796,7 +728,7 @@ export default function PeregrinuGame() {
         pawnState: only.pawnState || "stagecoach",
         speedRatio: 0,
       };
-      setJourneyTick(only.tick);
+      setJourneyJdn(only.jdn);
       setCinematicTrail(pts);
       if (chrList[0]) {
         spawnFloatingAt(chrList[0].text, only.lat, only.lng);
@@ -810,38 +742,87 @@ export default function PeregrinuGame() {
     let travelElapsedMs = 0;
     let finishTimer: ReturnType<typeof setTimeout> | null = null;
 
+    const wm = world?.world ?? null;
+
     const segWeights: number[] = [];
     const cumWeights: number[] = [0];
+    // For any settling segment (p1.jdn > p0.jdn at the same location), clamp the
+    // interpolated map date strictly before the first sovereignty change event
+    // so map borders NEVER evolve ahead of the synced settlement/switch HUD event!
+    const segPreSwitchMaxJdn: number[] = [];
     let totalWeight = 0;
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i];
       const b = pts[i + 1];
       const dKm = haversineKm(a.lat, a.lng, b.lat, b.lng);
-      const dTicks = Math.abs(b.tick - a.tick);
-      const w =
-        dTicks > 0 && dKm < 25
-          ? Math.min(2.6, 1.0 + dTicks * 0.06)
-          : Math.max(0.05, Math.min(1.5, dKm / 620));
+      const dYears = Math.abs(b.jdn - a.jdn) / 365.25;
+      const isSettle = b.jdn > a.jdn && dKm < 35;
+      const w = isSettle
+        ? Math.min(2.4, 1.0 + dYears * 0.2)
+        : Math.max(0.05, Math.min(1.5, dKm / 620));
       segWeights.push(w);
       totalWeight += w;
       cumWeights.push(totalWeight);
+
+      if (isSettle && wm) {
+        const rid =
+          a.cityId !== undefined && wm.cities[a.cityId]
+            ? wm.cities[a.cityId].regionId
+            : wm.findRegionAt(a.lng, a.lat);
+        const p0Owner =
+          rid >= 0 ? wm.getRegionOwnerAt(rid, a.jdn) : a.polityId;
+        let maxPre = Math.max(a.jdn, b.jdn - 1);
+        if (rid >= 0) {
+          for (let ei = 0; ei < wm.events.length; ei++) {
+            const ev = wm.events[ei];
+            if (ev.jdn <= a.jdn) continue;
+            if (ev.jdn > b.jdn) break;
+            const tr = ev.transfers;
+            let switched = false;
+            for (let t = 0; t + 1 < tr.length; t += 2) {
+              if (tr[t] === rid && tr[t + 1] !== p0Owner) {
+                switched = true;
+                break;
+              }
+            }
+            if (switched) {
+              maxPre = Math.max(a.jdn, ev.jdn - 1);
+              break;
+            }
+          }
+        }
+        segPreSwitchMaxJdn.push(maxPre);
+      } else {
+        segPreSwitchMaxJdn.push(b.jdn);
+      }
     }
     if (totalWeight <= 0) totalWeight = 1;
     const durationMs = Math.min(16500, Math.max(5000, totalWeight * 1020));
 
-    // Map each chronicle entry to its position along `pts` and group into city pause stops
-    // so the camera and pawn pause at each city transition for easy reading.
     interface ReplayPauseStop {
       triggerW: number;
       ptIdx: number;
       lat: number;
       lng: number;
-      tick: number;
-      kingdomId: string;
+      jdn: number;
+      polityId: number;
+      medium: TravelMedium;
+      pawnState: PawnVisualState;
       events: { text: string; fired: boolean }[];
       pauseDurationMs: number;
+      eventDurationMs: number;
+      replaceFloating: boolean;
       completed: boolean;
     }
+
+    const isEntrySignificantStop = (ce: ChronicleEntry): boolean =>
+      ce.kind === "settlement_end" ||
+      ce.kind === "country_switch" ||
+      (!ce.kind &&
+        (ce.pawnState === "house" ||
+          ce.text.includes("→") ||
+          ce.text.includes("->") ||
+          ce.text.toLowerCase().includes("settled")));
 
     const pauseStops: ReplayPauseStop[] = [];
     const passThroughEvents: {
@@ -859,50 +840,85 @@ export default function PeregrinuGame() {
       let bestScore = Infinity;
       for (let pIdx = lastMatchedPtIdx; pIdx < pts.length; pIdx++) {
         const p = pts[pIdx];
-        const tickDiff = Math.abs(p.tick - ce.tick) * 80;
+        const dayDiff = Math.abs(p.jdn - ce.jdn) * 1.2;
         const distKm = haversineKm(p.lat, p.lng, ce.lat, ce.lng);
         const cityBonus =
           ce.cityId !== undefined && p.cityId === ce.cityId ? -30 : 0;
-        const sc = tickDiff + distKm + cityBonus;
+        const sc = dayDiff + distKm + cityBonus;
         if (sc < bestScore) {
           bestScore = sc;
           bestPtIdx = pIdx;
         }
-        if (tickDiff === 0 && distKm < 12) break;
+        if (
+          dayDiff === 0 &&
+          distKm < 1 &&
+          (ce.cityId === undefined || p.cityId === ce.cityId)
+        ) {
+          break;
+        }
       }
       lastMatchedPtIdx = bestPtIdx;
       const trigW = cumWeights[bestPtIdx] ?? 0;
       const matchedPt = pts[bestPtIdx] || pts[0];
 
-      // ONLY pause the replay camera on significant settlement / border-change stops!
-      // Non-settlement pass-through cities (e.g. wandering Hamburg -> Brussels -> sailing to Limbe)
-      // float their label cleanly as the traveler passes through without stopping the replay.
-      const isSignificantStop =
-        ce.kind === "settlement_end" ||
-        ce.kind === "country_switch" ||
-        (!ce.kind &&
-          (ce.pawnState === "house" ||
-            ce.text.includes("→") ||
-            ce.text.includes("->") ||
-            ce.text.toLowerCase().includes("settled")));
+      const isSignificantStop = isEntrySignificantStop(ce);
 
       if (!isSignificantStop) {
-        passThroughEvents.push({
-          triggerW: trigW,
-          lat: matchedPt.lat,
-          lng: matchedPt.lng,
-          text: ce.text,
-          fired: false,
-        });
+        let followedBySettlementHere = false;
+        for (let nIdx = cIdx + 1; nIdx < chrList.length; nIdx++) {
+          const nextCe = chrList[nIdx];
+          const samePlace =
+            haversineKm(matchedPt.lat, matchedPt.lng, nextCe.lat, nextCe.lng) <
+            35;
+          if (!samePlace) break;
+          if (isEntrySignificantStop(nextCe) && nextCe.jdn > ce.jdn) {
+            followedBySettlementHere = true;
+            break;
+          }
+        }
+
+        if (followedBySettlementHere) {
+          const arrMedium: TravelMedium = ce.medium || matchedPt.medium || "land";
+          const arrPawn: PawnVisualState =
+            ce.pawnState && ce.pawnState !== "house"
+              ? ce.pawnState
+              : matchedPt.pawnState && matchedPt.pawnState !== "house"
+                ? matchedPt.pawnState
+                : arrMedium === "sea"
+                  ? "boat"
+                  : "stagecoach";
+          pauseStops.push({
+            triggerW: trigW,
+            ptIdx: bestPtIdx,
+            lat: matchedPt.lat,
+            lng: matchedPt.lng,
+            jdn: ce.jdn,
+            polityId: ce.polityId || matchedPt.polityId,
+            medium: arrMedium,
+            pawnState: arrPawn,
+            events: [{ text: ce.text, fired: false }],
+            pauseDurationMs: 1650,
+            eventDurationMs: 1600,
+            replaceFloating: false,
+            completed: false,
+          });
+        } else {
+          passThroughEvents.push({
+            triggerW: trigW,
+            lat: matchedPt.lat,
+            lng: matchedPt.lng,
+            text: ce.text,
+            fired: false,
+          });
+        }
         continue;
       }
 
       const prevStop = pauseStops[pauseStops.length - 1];
-      // ONLY merge settlement events at the SAME location (< 35 km) AND SAME tick (<= 1 season)
-      // so distinct cities or pre/post-settle years never collapse onto one frozen spot!
       if (
         prevStop &&
-        Math.abs(ce.tick - prevStop.tick) <= 1 &&
+        prevStop.replaceFloating &&
+        Math.abs(ce.jdn - prevStop.jdn) <= 1 &&
         haversineKm(
           matchedPt.lat,
           matchedPt.lng,
@@ -912,17 +928,21 @@ export default function PeregrinuGame() {
       ) {
         prevStop.events.push({ text: ce.text, fired: false });
         prevStop.pauseDurationMs =
-          2200 + Math.max(0, prevStop.events.length - 1) * 1100;
+          2400 + Math.max(0, prevStop.events.length - 1) * 1100;
       } else {
         pauseStops.push({
           triggerW: trigW,
           ptIdx: bestPtIdx,
           lat: matchedPt.lat,
           lng: matchedPt.lng,
-          tick: ce.tick,
-          kingdomId: ce.kingdomId || matchedPt.kingdomId,
+          jdn: ce.jdn,
+          polityId: ce.polityId || matchedPt.polityId,
+          medium: "land",
+          pawnState: "house",
           events: [{ text: ce.text, fired: false }],
-          pauseDurationMs: 2200,
+          pauseDurationMs: 2400,
+          eventDurationMs: 3200,
+          replaceFloating: true,
           completed: false,
         });
       }
@@ -930,22 +950,22 @@ export default function PeregrinuGame() {
 
     let activeStop: ReplayPauseStop | null = null;
     let pauseElapsedMs = 0;
-    let lastSyncedTick = -1;
-    let lastSyncedKingdom = "";
+    let lastSyncedJdn = -1;
+    let lastSyncedPolity = -1;
     let lastSyncedMedium: TravelMedium | null = null;
 
     const syncReplayHud = (
-      nextTick: number,
-      nextKingdom: string,
+      nextJdn: number,
+      nextPolity: number,
       nextMedium: TravelMedium
     ) => {
-      if (nextTick !== lastSyncedTick) {
-        lastSyncedTick = nextTick;
-        setJourneyTick(nextTick);
+      if (nextJdn !== lastSyncedJdn) {
+        lastSyncedJdn = nextJdn;
+        setJourneyJdn(nextJdn);
       }
-      if (nextKingdom && nextKingdom !== lastSyncedKingdom) {
-        lastSyncedKingdom = nextKingdom;
-        setKingdomId(nextKingdom);
+      if (nextPolity > 0 && nextPolity !== lastSyncedPolity) {
+        lastSyncedPolity = nextPolity;
+        setPolityId(nextPolity);
       }
       if (nextMedium !== lastSyncedMedium) {
         lastSyncedMedium = nextMedium;
@@ -961,18 +981,23 @@ export default function PeregrinuGame() {
 
       if (activeStop) {
         pauseElapsedMs += dtMs;
-        // Hold pawn and HUD strictly synchronized with this settlement stop while paused
         livePawnRef.current.lat = activeStop.lat;
         livePawnRef.current.lng = activeStop.lng;
+        livePawnRef.current.pawnState = activeStop.pawnState;
         livePawnRef.current.speedRatio = 0;
-        syncReplayHud(activeStop.tick, activeStop.kingdomId, "land");
+        syncReplayHud(activeStop.jdn, activeStop.polityId, activeStop.medium);
 
-        // Stagger multiple chronicle transitions at the same stop cleanly
         for (let eIdx = 0; eIdx < activeStop.events.length; eIdx++) {
           const ev = activeStop.events[eIdx];
           if (!ev.fired && pauseElapsedMs >= eIdx * 950) {
             ev.fired = true;
-            spawnFloatingAt(ev.text, activeStop.lat, activeStop.lng);
+            spawnFloatingAt(
+              ev.text,
+              activeStop.lat,
+              activeStop.lng,
+              activeStop.eventDurationMs,
+              activeStop.replaceFloating && eIdx === 0
+            );
           }
         }
 
@@ -991,7 +1016,6 @@ export default function PeregrinuGame() {
       let tNorm = Math.max(0, Math.min(1, travelElapsedMs / durationMs));
       let targetW = tNorm * totalWeight;
 
-      // Check if we reached the next city/transition stop
       const nextStop = pauseStops.find((s) => !s.completed);
       if (nextStop && targetW + 1e-4 >= nextStop.triggerW) {
         targetW = nextStop.triggerW;
@@ -1029,12 +1053,20 @@ export default function PeregrinuGame() {
       if (curLng > 180) curLng -= 360;
       if (curLng < -180) curLng += 360;
 
-      const curTick = Math.round(p0.tick + (p1.tick - p0.tick) * segFrac);
       const segDistKm = haversineKm(p0.lat, p0.lng, p1.lat, p1.lng);
-      const isSettlingSeg = p1.tick > p0.tick && segDistKm < 25;
+      const isSettlingSeg = p1.jdn > p0.jdn && segDistKm < 35;
+      const beforeSettlingEnd = isSettlingSeg && segFrac < 1 - 1e-5;
+      const curJdn = beforeSettlingEnd
+        ? Math.round(
+            p0.jdn + ((segPreSwitchMaxJdn[segIdx] ?? p0.jdn) - p0.jdn) * segFrac
+          )
+        : isSettlingSeg
+          ? p1.jdn
+          : Math.round(p0.jdn + (p1.jdn - p0.jdn) * segFrac);
       const isOnLandNow =
-        world && p1.medium === "sea"
-          ? isPointOnPhysicalLand(curLng, curLat, curTick, world.lands)
+        wm && p1.medium === "sea"
+          ? wm.isPointOnLand(curLng, curLat) &&
+            wm.isPointInOpenCanal(curLng, curLat, curJdn) === null
           : false;
       const effectiveMedium: TravelMedium =
         p1.medium === "sea" && !isOnLandNow ? "sea" : "land";
@@ -1054,15 +1086,22 @@ export default function PeregrinuGame() {
         lat: activeStop ? activeStop.lat : curLat,
         lng: activeStop ? activeStop.lng : curLng,
         bearingRad: brg,
-        pawnState: curPawnState,
-        speedRatio: isSettlingSeg || activeStop ? 0 : 1,
+        pawnState: activeStop ? activeStop.pawnState : curPawnState,
+        speedRatio: isSettlingSeg || activeStop || tNorm >= 1 ? 0 : 1,
       };
 
-      // Sync React HUD state ONLY on actual tick/kingdom/medium changes (eliminates 60fps HUD lag!)
-      const hudTick = activeStop ? activeStop.tick : curTick;
-      const hudKingdom =
-        activeStop?.kingdomId || (segFrac > 0.5 ? p1.kingdomId : p0.kingdomId);
-      syncReplayHud(hudTick, hudKingdom, effectiveMedium);
+      const hudJdn = activeStop ? activeStop.jdn : curJdn;
+      const hudPolity =
+        activeStop?.polityId ||
+        (beforeSettlingEnd
+          ? p0.polityId
+          : isSettlingSeg
+            ? p1.polityId
+            : segFrac > 0.5
+              ? p1.polityId
+              : p0.polityId);
+      const hudMedium = activeStop ? activeStop.medium : effectiveMedium;
+      syncReplayHud(hudJdn, hudPolity, hudMedium);
 
       // Float non-blocking pass-through arrival labels without stopping the camera/pawn
       for (const pev of passThroughEvents) {
@@ -1072,10 +1111,16 @@ export default function PeregrinuGame() {
         }
       }
 
-      // Fire the first event immediately upon entering a significant settlement stop
+      // Fire the first event atomically on the same frame the stop switches the map & HUD
       if (activeStop && activeStop.events[0] && !activeStop.events[0].fired) {
         activeStop.events[0].fired = true;
-        spawnFloatingAt(activeStop.events[0].text, activeStop.lat, activeStop.lng);
+        spawnFloatingAt(
+          activeStop.events[0].text,
+          activeStop.lat,
+          activeStop.lng,
+          activeStop.eventDurationMs,
+          activeStop.replaceFloating
+        );
       }
 
       if (tNorm < 1 || activeStop !== null) {
@@ -1106,16 +1151,16 @@ export default function PeregrinuGame() {
     setUndoStack((prev) => [
       ...prev.slice(-60),
       {
-        tick: journeyTick,
+        jdn: journeyJdn,
         lat: ph.lat,
         lng: ph.lng,
         bearingRad: ph.bearingRad,
         medium,
         pawnState,
         isSettledInCity,
-        kingdomId,
+        polityId,
         currentCityId: ph.currentCityId,
-        yearsElapsed,
+        daysElapsed,
         landKm: ph.landKm,
         seaKm: ph.seaKm,
         totalPoints: ph.totalPoints,
@@ -1126,12 +1171,12 @@ export default function PeregrinuGame() {
     ]);
   }, [
     room,
-    journeyTick,
+    journeyJdn,
     medium,
     pawnState,
     isSettledInCity,
-    kingdomId,
-    yearsElapsed,
+    polityId,
+    daysElapsed,
   ]);
 
   const handleUndo = useCallback(() => {
@@ -1160,16 +1205,16 @@ export default function PeregrinuGame() {
         pawnState: last.pawnState,
         speedRatio: 0,
       };
-      setJourneyTick(last.tick);
-      setScoutTick(null);
+      setJourneyJdn(last.jdn);
+      setScoutJdn(null);
       setHudLat(last.lat);
       setHudLng(last.lng);
       setMedium(last.medium);
       setPawnState(last.pawnState);
       setIsSettledInCity(last.isSettledInCity);
-      setKingdomId(last.kingdomId);
+      setPolityId(last.polityId);
       setCurrentCityId(last.currentCityId);
-      setYearsElapsed(last.yearsElapsed);
+      setDaysElapsed(last.daysElapsed);
       setLandKm(last.landKm);
       setSeaKm(last.seaKm);
       setTotalPoints(last.totalPoints);
@@ -1199,33 +1244,34 @@ export default function PeregrinuGame() {
       return;
     }
     quickTransitRef.current = null;
-    const startCity = world.meta.cities[currentRoundSpec.startCityId];
-    const startSt = cityStateAtTick(startCity, currentRoundSpec.startTick);
-    const kName = getKingdomDisplayName(
-      startSt.k,
-      currentRoundSpec.startTick,
-      world.meta.kingdoms[startSt.k]?.name
+    const wm = world.world;
+    const startCity = wm.cities[currentRoundSpec.startCityId];
+    const startPid = wm.getCityOwnerAt(startCity.id, currentRoundSpec.startJdn);
+    const pName = getPolityDisplayName(wm, startPid);
+    const startCityName = getCityDisplayName(
+      startCity,
+      currentRoundSpec.startJdn
     );
-    const startText = `${startCity.name}, ${kName}`;
+    const startText = `${startCityName}, ${pName}`;
     const initPt: CompactPathPoint = {
       lat: startCity.lat,
       lng: startCity.lng,
-      tick: currentRoundSpec.startTick,
+      jdn: currentRoundSpec.startJdn,
       medium: "land",
       pawnState: "stagecoach",
-      kingdomId: startSt.k,
+      polityId: startPid,
       cityId: startCity.id,
       event: startText,
     };
     const initChr: ChronicleEntry = {
       kind: "arrival",
       text: startText,
-      tick: currentRoundSpec.startTick,
+      jdn: currentRoundSpec.startJdn,
       lat: startCity.lat,
       lng: startCity.lng,
       medium: "land",
       pawnState: "stagecoach",
-      kingdomId: startSt.k,
+      polityId: startPid,
       cityId: startCity.id,
     };
 
@@ -1249,18 +1295,18 @@ export default function PeregrinuGame() {
       pawnState: "stagecoach",
       speedRatio: 0,
     };
-    setJourneyTick(currentRoundSpec.startTick);
-    setScoutTick(null);
+    setJourneyJdn(currentRoundSpec.startJdn);
+    setScoutJdn(null);
     setHudLat(startCity.lat);
     setHudLng(startCity.lng);
     setMedium("land");
     setPawnState("stagecoach");
     setIsSettledInCity(false);
-    setKingdomId(startSt.k);
+    setPolityId(startPid);
     setCurrentCityId(startCity.id);
     setSelection({ kind: "player" });
     setPlayerAction({ mode: "menu" });
-    setYearsElapsed(0);
+    setDaysElapsed(0);
     setLandKm(0);
     setSeaKm(0);
     setTotalPoints(0);
@@ -1292,38 +1338,49 @@ export default function PeregrinuGame() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleUndo]);
 
-  const currentEnclave = useMemo(() => {
-    if (!world || !room || room.status !== "playing") return null;
-    return computeCurrentEnclave(
-      world.slices,
-      journeyTick,
-      kingdomId,
-      hudLat,
-      hudLng
-    );
-  }, [world, room, journeyTick, kingdomId, hudLat, hudLng]);
+  const currentEnclaveRegions = useMemo<Set<number> | null>(() => {
+    if (!world || !room || room.status !== "playing" || polityId <= 0) {
+      return null;
+    }
+    const wm = world.world;
+    const city =
+      currentCityId !== null ? wm.cities[currentCityId] : null;
+    let startRid =
+      city && wm.getCityOwnerAt(city.id, journeyJdn) === polityId
+        ? city.regionId
+        : wm.findRegionAt(hudLng, hudLat);
+    if (startRid < 0 || wm.getRegionOwnerAt(startRid, journeyJdn) !== polityId) {
+      const near = wm.findNearestAuthorizedPoint(
+        hudLng,
+        hudLat,
+        polityId,
+        journeyJdn
+      );
+      if (near) startRid = near.regionId;
+    }
+    if (startRid < 0) return null;
+    return wm.getEnclaveRegionSet(startRid, polityId, journeyJdn);
+  }, [world, room, journeyJdn, polityId, currentCityId, hudLat, hudLng]);
 
   const handleSelectPlayerAndRestore = useCallback(() => {
     if (!world || !room || room.status !== "playing") return;
-    setScoutTick(null);
+    setScoutJdn(null);
     setSelection({ kind: "player" });
 
+    const wm = world.world;
     const ph = physicsRef.current;
     if (playerAction.mode === "wander") {
-      const enc = computeCurrentEnclave(
-        world.slices,
-        journeyTick,
-        kingdomId,
+      const encFrame = currentEnclaveRegions
+        ? wm.computeRegionSetCameraFrame(currentEnclaveRegions)
+        : null;
+      frameCamera(
         ph.lat,
-        ph.lng
+        ph.lng,
+        encFrame ? Math.min(1.45, encFrame.cameraDist) : 1.32,
+        true
       );
-      frameCamera(ph.lat, ph.lng, Math.min(1.45, enc.cameraDist), true);
     } else if (playerAction.mode === "sail") {
-      const kf = computeKingdomCameraFrame(
-        world.slices,
-        journeyTick,
-        kingdomId
-      );
+      const kf = wm.computePolityCameraFrame(polityId, journeyJdn);
       frameCamera(
         ph.lat,
         ph.lng,
@@ -1333,7 +1390,15 @@ export default function PeregrinuGame() {
     } else {
       frameCamera(ph.lat, ph.lng, 1.2, true);
     }
-  }, [world, room, playerAction, journeyTick, kingdomId, frameCamera]);
+  }, [
+    world,
+    room,
+    playerAction,
+    journeyJdn,
+    polityId,
+    currentEnclaveRegions,
+    frameCamera,
+  ]);
 
   // =========================================================================
   // RADIAL ACTIONS WITH RAPID DOCKING TO EXACT CITY COORDINATES BEFORE MODEL SWITCH!
@@ -1345,39 +1410,37 @@ export default function PeregrinuGame() {
    */
   const recordCityArrivalEvent = useCallback(
     (
-      city: HistoricalCity,
-      atTick: number,
-      kId: string,
+      city: WorldCity,
+      atJdn: number,
+      pId: number,
       atMedium: TravelMedium,
       atPawn: PawnVisualState
     ) => {
       if (!world) return;
+      const wm = world.world;
       const ph = physicsRef.current;
       const lastChr = ph.chronicle[ph.chronicle.length - 1];
       if (
         lastChr &&
         lastChr.kind === "arrival" &&
         lastChr.cityId === city.id &&
-        lastChr.tick === atTick
+        lastChr.jdn === atJdn
       ) {
         return;
       }
-      const kName = getKingdomDisplayName(
-        kId,
-        atTick,
-        world.meta.kingdoms[kId]?.name
-      );
-      const text = `${city.name}, ${kName}`;
+      const pName = getPolityDisplayName(wm, pId);
+      const cityName = getCityDisplayName(city, atJdn);
+      const text = `${cityName}, ${pName}`;
       ph.summarySteps.push(text);
       ph.chronicle.push({
         kind: "arrival",
         text,
-        tick: atTick,
+        jdn: atJdn,
         lat: city.lat,
         lng: city.lng,
         medium: atMedium,
         pawnState: atPawn,
-        kingdomId: kId,
+        polityId: pId,
         cityId: city.id,
       });
     },
@@ -1386,9 +1449,10 @@ export default function PeregrinuGame() {
 
   const handleEnterWanderMode = useCallback(() => {
     if (!world || !room || room.status !== "playing" || lockedIn) return;
+    const wm = world.world;
     const ph = physicsRef.current;
     const city =
-      ph.currentCityId !== null ? world.meta.cities[ph.currentCityId] : null;
+      ph.currentCityId !== null ? wm.cities[ph.currentCityId] : null;
     const wasSea = medium === "sea";
 
     if (wasSea && !city) {
@@ -1397,23 +1461,21 @@ export default function PeregrinuGame() {
     }
 
     pushUndoSnapshot();
-    setScoutTick(null);
+    setScoutJdn(null);
     setSelection({ kind: "player" });
 
     const finalizeWander = (rawLat: number, rawLng: number) => {
-      const validPt = findNearestAuthorizedLandPoint(
-        rawLat,
+      const validPt = wm.findNearestAuthorizedPoint(
         rawLng,
-        kingdomId,
-        journeyTick,
-        world.slices
+        rawLat,
+        polityId,
+        journeyJdn
       );
       const targetLat = validPt ? validPt.lat : rawLat;
       const targetLng = validPt ? validPt.lng : rawLng;
 
-      // Record city arrival ONLY when switching operation mode (sea -> wander) at `city`
       if (wasSea && city) {
-        recordCityArrivalEvent(city, journeyTick, kingdomId, "land", "stagecoach");
+        recordCityArrivalEvent(city, journeyJdn, polityId, "land", "stagecoach");
       }
 
       ph.lat = targetLat;
@@ -1429,30 +1491,32 @@ export default function PeregrinuGame() {
       setPlayerAction({ mode: "wander", moving: false });
       syncPhysicsToReact();
 
-      const enc = computeCurrentEnclave(
-        world.slices,
-        journeyTick,
-        kingdomId,
-        targetLat,
-        targetLng
-      );
-      frameCamera(enc.centerLat, enc.centerLng, enc.cameraDist, true);
+      const startRid = validPt ? validPt.regionId : wm.findRegionAt(targetLng, targetLat);
+      const encRegions =
+        startRid >= 0
+          ? wm.getEnclaveRegionSet(startRid, polityId, journeyJdn)
+          : null;
+      const encFrame =
+        encRegions && encRegions.size > 0
+          ? wm.computeRegionSetCameraFrame(encRegions)
+          : null;
+      if (encFrame) {
+        frameCamera(encFrame.centerLat, encFrame.centerLng, encFrame.cameraDist, true);
+      } else {
+        frameCamera(targetLat, targetLng, 1.35, true);
+      }
     };
 
-    // If currently in the sea inside `city`'s radius, glide smoothly onto authorized land at `city` (accounting distance & trail)!
     if (
       medium === "sea" &&
       city &&
       haversineKm(ph.lat, ph.lng, city.lat, city.lng) > 1.5
     ) {
       const landTarget =
-        findNearestAuthorizedLandPoint(
-          city.lat,
-          city.lng,
-          kingdomId,
-          journeyTick,
-          world.slices
-        ) || { lat: city.lat, lng: city.lng };
+        wm.findNearestAuthorizedPoint(city.lng, city.lat, polityId, journeyJdn) || {
+          lat: city.lat,
+          lng: city.lng,
+        };
       const distKm = haversineKm(ph.lat, ph.lng, landTarget.lat, landTarget.lng);
       quickTransitRef.current = {
         fromLat: ph.lat,
@@ -1466,8 +1530,8 @@ export default function PeregrinuGame() {
         durationMs: Math.max(360, Math.min(1250, distKm * 6.5)),
         transitPawn: "boat",
         medium: "sea",
-        tick: journeyTick,
-        kingdomId,
+        jdn: journeyJdn,
+        polityId,
         finalCityId: city.id,
         onComplete: () => {
           finalizeWander(landTarget.lat, landTarget.lng);
@@ -1476,16 +1540,9 @@ export default function PeregrinuGame() {
       return;
     }
 
-    // If already on valid land, stay put instead of snapping onto a coastal city pin that may lie offshore
     if (
       medium === "land" &&
-      isPointInAuthorizedKingdom(
-        ph.lng,
-        ph.lat,
-        kingdomId,
-        journeyTick,
-        world.slices
-      )
+      wm.getPolityAtPoint(ph.lng, ph.lat, journeyJdn) === polityId
     ) {
       finalizeWander(ph.lat, ph.lng);
       return;
@@ -1497,8 +1554,8 @@ export default function PeregrinuGame() {
     room,
     lockedIn,
     medium,
-    journeyTick,
-    kingdomId,
+    journeyJdn,
+    polityId,
     pushUndoSnapshot,
     recordCityArrivalEvent,
     syncPhysicsToReact,
@@ -1509,8 +1566,9 @@ export default function PeregrinuGame() {
   const handleEnterSailMode = useCallback(() => {
     const ph = physicsRef.current;
     if (!world || !room || room.status !== "playing" || lockedIn) return;
+    const wm = world.world;
     const city =
-      ph.currentCityId !== null ? world.meta.cities[ph.currentCityId] : null;
+      ph.currentCityId !== null ? wm.cities[ph.currentCityId] : null;
     const wasLand = medium === "land";
     if (wasLand && (!city || !city.isPort)) {
       showToast("You must be at a portuar city to set sail.");
@@ -1518,13 +1576,12 @@ export default function PeregrinuGame() {
     }
 
     pushUndoSnapshot();
-    setScoutTick(null);
+    setScoutJdn(null);
     setSelection({ kind: "player" });
 
     const finalizeSail = (waterLat: number, waterLng: number) => {
-      // Record city arrival ONLY when switching operation mode (land -> sail) at `city`
       if (wasLand && city) {
-        recordCityArrivalEvent(city, journeyTick, kingdomId, "sea", "boat");
+        recordCityArrivalEvent(city, journeyJdn, polityId, "sea", "boat");
       }
       ph.lat = waterLat;
       ph.lng = waterLng;
@@ -1539,7 +1596,7 @@ export default function PeregrinuGame() {
       setPlayerAction({ mode: "sail", moving: false });
       syncPhysicsToReact();
 
-      const kf = computeKingdomCameraFrame(world.slices, journeyTick, kingdomId);
+      const kf = wm.computePolityCameraFrame(polityId, journeyJdn);
       if (kf) {
         frameCamera(kf.centerLat, kf.centerLng, kf.cameraDist, true);
       } else {
@@ -1547,9 +1604,8 @@ export default function PeregrinuGame() {
       }
     };
 
-    // If currently on land inside a port city's radius, glide the stagecoach smoothly to the port harbor (accounting distance & trail) BEFORE turning into a boat!
     if (medium === "land" && city) {
-      const harbor = findNearestHarborWater(city, journeyTick, world);
+      const harbor = findNearestHarborWater(city, world);
       const distKm = haversineKm(ph.lat, ph.lng, harbor.lat, harbor.lng);
       if (distKm > 1.5) {
         quickTransitRef.current = {
@@ -1564,8 +1620,8 @@ export default function PeregrinuGame() {
           durationMs: Math.max(360, Math.min(1250, distKm * 6.5)),
           transitPawn: "stagecoach",
           medium: "land",
-          tick: journeyTick,
-          kingdomId,
+          jdn: journeyJdn,
+          polityId,
           finalCityId: city.id,
           onComplete: () => {
             finalizeSail(harbor.lat, harbor.lng);
@@ -1583,8 +1639,8 @@ export default function PeregrinuGame() {
     room,
     lockedIn,
     medium,
-    journeyTick,
-    kingdomId,
+    journeyJdn,
+    polityId,
     pushUndoSnapshot,
     recordCityArrivalEvent,
     syncPhysicsToReact,
@@ -1595,15 +1651,18 @@ export default function PeregrinuGame() {
   const handleEnterSettleMode = useCallback(() => {
     const ph = physicsRef.current;
     if (!world || !room || room.status !== "playing" || lockedIn) return;
+    const wm = world.world;
     const city =
-      ph.currentCityId !== null ? world.meta.cities[ph.currentCityId] : null;
+      ph.currentCityId !== null ? wm.cities[ph.currentCityId] : null;
     if (!city && medium === "sea") {
       showToast("Make landfall at a city to settle.");
       return;
     }
 
-    setScoutTick(null);
+    setScoutJdn(null);
     setSelection({ kind: "player" });
+
+    const nextEv = wm.getNextSettleEventForPolity(polityId, journeyJdn);
 
     const finalizeSettlePreview = (targetLat: number, targetLng: number) => {
       ph.lat = targetLat;
@@ -1618,14 +1677,12 @@ export default function PeregrinuGame() {
       setIsSettledInCity(Boolean(city));
       setPlayerAction({
         mode: "settle",
-        targetTick: Math.min(TOTAL_TICKS - 1, journeyTick + 1),
+        targetEvent: nextEv,
       });
       syncPhysicsToReact();
       frameCamera(targetLat, targetLng, 1.28, true);
     };
 
-    // Smoothly interpolate boat or coach all the way to `city` before entering Settle mode,
-    // accounting for distance, score, and interpolated trail waypoints (never teleporting)!
     if (city && haversineKm(ph.lat, ph.lng, city.lat, city.lng) > 1.5) {
       pushUndoSnapshot();
       const distKm = haversineKm(ph.lat, ph.lng, city.lat, city.lng);
@@ -1641,8 +1698,8 @@ export default function PeregrinuGame() {
         durationMs: Math.max(380, Math.min(1300, distKm * 6.5)),
         transitPawn: medium === "sea" ? "boat" : "stagecoach",
         medium,
-        tick: journeyTick,
-        kingdomId,
+        jdn: journeyJdn,
+        polityId,
         finalCityId: city.id,
         onComplete: () => {
           finalizeSettlePreview(city.lat, city.lng);
@@ -1657,8 +1714,8 @@ export default function PeregrinuGame() {
     room,
     lockedIn,
     medium,
-    journeyTick,
-    kingdomId,
+    journeyJdn,
+    polityId,
     pushUndoSnapshot,
     syncPhysicsToReact,
     frameCamera,
@@ -1672,69 +1729,52 @@ export default function PeregrinuGame() {
       !room ||
       room.status !== "playing" ||
       lockedIn ||
-      playerAction.mode !== "settle"
+      playerAction.mode !== "settle" ||
+      !playerAction.targetEvent
     ) {
       return;
     }
 
-    const nextTick = Math.max(
-      journeyTick,
-      Math.min(TOTAL_TICKS - 1, playerAction.targetTick)
-    );
-    if (nextTick === journeyTick) {
+    const wm = world.world;
+    const ev = playerAction.targetEvent;
+    const nextJdn = Math.max(journeyJdn, Math.min(wm.endJdn, ev.jdn));
+    if (nextJdn <= journeyJdn) {
       setPlayerAction({ mode: "menu" });
       return;
     }
 
     pushUndoSnapshot();
 
-    const addSeasons = nextTick - journeyTick;
-    const addYears = addSeasons * 0.25;
-    const addPts = addYears * 1000;
+    const addDays = nextJdn - journeyJdn;
+    const nextDays = daysElapsed + addDays;
+    const addPts = daysToTimePoints(nextDays) - daysToTimePoints(daysElapsed);
 
-    let newK = kingdomId;
+    let newPid = polityId;
     const city =
-      ph.currentCityId !== null ? world.meta.cities[ph.currentCityId] : null;
+      ph.currentCityId !== null ? wm.cities[ph.currentCityId] : null;
     if (city) {
-      newK = cityStateAtTick(city, nextTick).k;
+      const cPid = wm.getCityOwnerAt(city.id, nextJdn);
+      if (cPid > 0) newPid = cPid;
       ph.lat = city.lat;
       ph.lng = city.lng;
     } else {
-      for (const s of world.slices) {
-        if (
-          nextTick >= s.startTick &&
-          nextTick <= s.endTick &&
-          pointInSlice(ph.lng, ph.lat, s)
-        ) {
-          newK = s.kingdomId;
-          break;
-        }
-      }
+      const ptPid = wm.getPolityAtPoint(ph.lng, ph.lat, nextJdn);
+      if (ptPid > 0) newPid = ptPid;
     }
 
-    const oldName = getKingdomDisplayName(
-      kingdomId,
-      journeyTick,
-      world.meta.kingdoms[kingdomId]?.name
-    );
-    const newName = getKingdomDisplayName(
-      newK,
-      nextTick,
-      world.meta.kingdoms[newK]?.name
-    );
-    const placeLabel = city ? city.name : "homestead";
+    const oldName = getPolityDisplayName(wm, polityId);
+    const newName = getPolityDisplayName(wm, newPid);
+    const placeLabel = city ? getCityDisplayName(city, nextJdn) : "homestead";
 
     ph.totalPoints += addPts;
-    const nextYears = yearsElapsed + addYears;
 
     // Record city arrival before the settlement-end / country-switch event when settling in a city
     if (city) {
-      recordCityArrivalEvent(city, journeyTick, kingdomId, "land", "stagecoach");
+      recordCityArrivalEvent(city, journeyJdn, polityId, "land", "stagecoach");
     }
 
-    const endDate = tickToDateInfo(nextTick);
-    const settleEndText = `${endDate.seasonName} ${endDate.year}`;
-    const countryChanged = oldName !== newName;
+    const settleEndText = formatAtlasDate(nextJdn);
+    const countryChanged = newPid !== polityId && oldName !== newName;
     const mergedText = countryChanged
       ? `${settleEndText}: ${oldName} → ${newName}`
       : settleEndText;
@@ -1742,10 +1782,10 @@ export default function PeregrinuGame() {
     ph.trail.push({
       lat: ph.lat,
       lng: ph.lng,
-      tick: nextTick,
+      jdn: nextJdn,
       medium: "land",
       pawnState: "house",
-      kingdomId: newK,
+      polityId: newPid,
       cityId: city?.id,
       event: mergedText,
     });
@@ -1753,36 +1793,41 @@ export default function PeregrinuGame() {
     ph.chronicle.push({
       kind: countryChanged ? "country_switch" : "settlement_end",
       text: mergedText,
-      tick: nextTick,
+      jdn: nextJdn,
       lat: ph.lat,
       lng: ph.lng,
       medium: "land",
       pawnState: "house",
-      kingdomId: newK,
+      polityId: newPid,
       cityId: city?.id,
     });
 
-    setScoutTick(null);
-    setJourneyTick(nextTick);
-    setKingdomId(newK);
-    setYearsElapsed(nextYears);
+    setScoutJdn(null);
+    setJourneyJdn(nextJdn);
+    setPolityId(newPid);
+    setDaysElapsed(nextDays);
     setIsSettledInCity(Boolean(city));
     setPawnState("house");
     livePawnRef.current.pawnState = "house";
     syncPhysicsToReact();
-    setPlayerAction({ mode: "menu" });
+
+    // Immediately chain to the NEXT qualifying event for the new (polityId, nextJdn)
+    const followingEv = wm.getNextSettleEventForPolity(newPid, nextJdn);
+    setPlayerAction({ mode: "settle", targetEvent: followingEv });
 
     if (countryChanged) {
-      showToast(`Borders redrawn! ${placeLabel} is now under ${newName}.`);
+      showToast(`${ev.title} — ${placeLabel} is now under ${newName}.`);
+    } else {
+      showToast(`Settled to ${settleEndText} (${ev.title}).`);
     }
   }, [
     world,
     room,
     lockedIn,
     playerAction,
-    journeyTick,
-    kingdomId,
-    yearsElapsed,
+    journeyJdn,
+    polityId,
+    daysElapsed,
     pushUndoSnapshot,
     recordCityArrivalEvent,
     syncPhysicsToReact,
@@ -1795,8 +1840,8 @@ export default function PeregrinuGame() {
 
   const handleCityArrival = useCallback(
     (
-      city: HistoricalCity,
-      _arrTick: number,
+      city: WorldCity,
+      arrJdn: number,
       newLandKm: number,
       newSeaKm: number,
       newPts: number,
@@ -1818,13 +1863,15 @@ export default function PeregrinuGame() {
         }
         const autoLock = room.mode !== "efficient";
         if (autoLock) setLockedIn(true);
+        const cityName = getCityDisplayName(city, arrJdn);
         showToast(
-          `Destination ${city.name} reached! Score: ${roundedPts.toLocaleString()} pts`
+          `Destination ${cityName} reached! Score: ${roundedPts.toLocaleString()} pts`
         );
         submitProgressToServer({
           reachedDestination: true,
           lockedIn: autoLock,
-          yearsElapsed: Number(yearsElapsed.toFixed(2)),
+          daysElapsed,
+          yearsElapsed: Number(daysToYears(daysElapsed).toFixed(2)),
           landKm: Math.round(newLandKm),
           seaKm: Math.round(newSeaKm),
           totalPoints: roundedPts,
@@ -1839,7 +1886,7 @@ export default function PeregrinuGame() {
       world,
       currentRoundSpec,
       bestReachedPts,
-      yearsElapsed,
+      daysElapsed,
       frameCamera,
       showToast,
       submitProgressToServer,
@@ -1850,11 +1897,11 @@ export default function PeregrinuGame() {
     world,
     room,
     destCityId: currentRoundSpec?.destCityId ?? null,
-    journeyTick,
-    scoutTick,
+    journeyJdn,
+    scoutJdn,
     medium,
     pawnState,
-    kingdomId,
+    polityId,
     lockedIn,
     selection,
     playerAction,
@@ -1863,11 +1910,11 @@ export default function PeregrinuGame() {
     world,
     room,
     destCityId: currentRoundSpec?.destCityId ?? null,
-    journeyTick,
-    scoutTick,
+    journeyJdn,
+    scoutJdn,
     medium,
     pawnState,
-    kingdomId,
+    polityId,
     lockedIn,
     selection,
     playerAction,
@@ -1916,7 +1963,8 @@ export default function PeregrinuGame() {
         const stepDistKm = haversineKm(qt.prevLat, qt.prevLng, curLat, curLng);
         const onLandNow =
           rl.world && qt.medium === "sea"
-            ? isPointOnPhysicalLand(curLng, curLat, qt.tick, rl.world.lands)
+            ? rl.world.world.isPointOnLand(curLng, curLat) &&
+              rl.world.world.isPointInOpenCanal(curLng, curLat, qt.jdn) === null
             : qt.medium === "land";
         const effMed: TravelMedium =
           qt.medium === "sea" && !onLandNow ? "sea" : "land";
@@ -1934,7 +1982,7 @@ export default function PeregrinuGame() {
               rl.room.mode,
               curLat,
               curLng,
-              rl.world.nav.terrainGrid
+              rl.world.world.terrainGrid
             );
             ph.landKm += stepDistKm;
             ph.totalPoints += stepDistKm * mult;
@@ -1960,10 +2008,10 @@ export default function PeregrinuGame() {
           ph.trail.push({
             lat: Number(curLat.toFixed(4)),
             lng: Number(curLng.toFixed(4)),
-            tick: qt.tick,
+            jdn: qt.jdn,
             medium: effMed,
             pawnState: effPawn,
-            kingdomId: qt.kingdomId,
+            polityId: qt.polityId,
             cityId: t >= 1 ? qt.finalCityId : undefined,
           });
         }
@@ -2005,7 +2053,7 @@ export default function PeregrinuGame() {
         return;
       }
 
-      if (rl.scoutTick !== null) setScoutTick(null);
+      if (rl.scoutJdn !== null) setScoutJdn(null);
       setFollowPawn(true);
 
       if (rl.selection.kind !== "player") {
@@ -2041,32 +2089,28 @@ export default function PeregrinuGame() {
         (rl.medium === "land" ? 150 : 270) * zoomSpeedFactor;
       const stepKm = baseSpeedKmPerSec * strength * dt;
 
-      const cities = rl.world.meta.cities;
-      const slices = rl.world.slices;
-      const lands = rl.world.lands;
+      const wm = rl.world.world;
+      const cities = wm.cities;
+      const owners = wm.getOwnersAtJdn(rl.journeyJdn);
+      const curRid = wm.findRegionAt(ph.lng, ph.lat);
+      const activeCanalCuts = wm.getActiveCanalCutKeys(rl.journeyJdn);
 
-      // STRICT AUTHORIZED REGION CHECK (Zero border-bleed around cities!)
+      // STRICT AUTHORIZED REGION CHECK (O(1) spatial hash + dynamic canal cut gating!)
       const isNavigable = (candLat: number, candLng: number): boolean => {
         if (rl.medium === "land") {
-          for (let i = 0; i < slices.length; i++) {
-            const s = slices[i];
-            if (
-              s.kingdomId === rl.kingdomId &&
-              rl.journeyTick >= s.startTick &&
-              rl.journeyTick <= s.endTick &&
-              pointInSlice(candLng, candLat, s)
-            ) {
-              return true;
-            }
+          const nextRid = wm.findRegionAt(candLng, candLat);
+          if (nextRid < 0 || owners[nextRid] !== rl.polityId) return false;
+          if (curRid >= 0 && nextRid !== curRid) {
+            const cutKey =
+              curRid < nextRid ? `${curRid}:${nextRid}` : `${nextRid}:${curRid}`;
+            if (activeCanalCuts.has(cutKey)) return false;
           }
-          return false;
+          return true;
         } else {
-          return !isPointOnPhysicalLand(
-            candLng,
-            candLat,
-            rl.journeyTick,
-            lands
-          );
+          // Sea mode: allow open water OR anywhere inside an open maritime canal's navigable polyline!
+          const nextRid = wm.findRegionAt(candLng, candLat);
+          if (nextRid < 0) return true;
+          return wm.isPointInOpenCanal(candLng, candLat, rl.journeyJdn) !== null;
         }
       };
 
@@ -2090,17 +2134,14 @@ export default function PeregrinuGame() {
         }
       }
 
-      // Coastal/border recovery: if the pawn currently sits slightly outside its simplified
-      // territory polygon (e.g. a coastal city pin like Chalkida, or after a border shift),
+      // Coastal/border recovery: if the pawn currently sits slightly outside its region,
       // steer smoothly back onto the nearest valid territory point instead of blocking!
       if (!movedPos && rl.medium === "land" && !isNavigable(ph.lat, ph.lng)) {
-        const nearestValid = findNearestAuthorizedLandPoint(
-          ph.lat,
+        const nearestValid = wm.findNearestAuthorizedPoint(
           ph.lng,
-          rl.kingdomId,
-          rl.journeyTick,
-          slices,
-          desiredBearing
+          ph.lat,
+          rl.polityId,
+          rl.journeyJdn
         );
         if (nearestValid) {
           const distToValid = haversineKm(
@@ -2159,7 +2200,7 @@ export default function PeregrinuGame() {
           rl.room.mode,
           movedPos.lat,
           movedPos.lng,
-          rl.world.nav.terrainGrid
+          wm.terrainGrid
         );
         ph.landKm += actualStepKm;
         ph.totalPoints += actualStepKm * mult;
@@ -2182,13 +2223,14 @@ export default function PeregrinuGame() {
 
       // 100 km City Detection Radius (strictly within the authorized country or sea!)
       const CITY_DETECTION_KM = 100;
-      let hitCity: HistoricalCity | null = null;
+      let hitCity: WorldCity | null = null;
       let bestDist = CITY_DETECTION_KM;
 
       for (let i = 0; i < cities.length; i++) {
         const c = cities[i];
+        if (c.foundedJdn !== null && rl.journeyJdn < c.foundedJdn) continue;
         if (rl.medium === "sea" && !c.isPort) continue;
-        if (cityStateAtTick(c, rl.journeyTick).k !== rl.kingdomId) continue;
+        if (owners[c.regionId] !== rl.polityId) continue;
         const d = haversineKm(movedPos.lat, movedPos.lng, c.lat, c.lng);
         if (d <= bestDist) {
           bestDist = d;
@@ -2220,10 +2262,10 @@ export default function PeregrinuGame() {
         ph.trail.push({
           lat: Number(movedPos.lat.toFixed(4)),
           lng: Number(movedPos.lng.toFixed(4)),
-          tick: rl.journeyTick,
+          jdn: rl.journeyJdn,
           medium: rl.medium,
           pawnState: activePawn,
-          kingdomId: rl.kingdomId,
+          polityId: rl.polityId,
           cityId: isDestHit ? hitCity?.id : undefined,
         });
       }
@@ -2236,13 +2278,11 @@ export default function PeregrinuGame() {
         departedCityIdRef.current = hitCity.id;
         livePawnRef.current.speedRatio = 0;
 
-        // Only record an arrival event automatically when reaching the final destination;
-        // intermediate cities are ONLY recorded if the player switches mode (wander/sail/settle) there!
         if (isDestHit) {
           recordCityArrivalEvent(
             hitCity,
-            rl.journeyTick,
-            rl.kingdomId,
+            rl.journeyJdn,
+            rl.polityId,
             rl.medium,
             activePawn
           );
@@ -2253,7 +2293,7 @@ export default function PeregrinuGame() {
 
         handleCityArrival(
           hitCity,
-          rl.journeyTick,
+          rl.journeyJdn,
           ph.landKm,
           ph.seaKm,
           ph.totalPoints,
@@ -2292,10 +2332,15 @@ export default function PeregrinuGame() {
   const highlightedCityIds = useMemo<Set<number>>(() => {
     const set = new Set<number>();
     if (!world) return set;
+    const wm = world.world;
 
     if (selection.kind === "country") {
-      for (const c of world.meta.cities) {
-        if (cityStateAtTick(c, displayedTick).k === selection.kingdomId) {
+      const owners = wm.getOwnersAtJdn(displayedJdn);
+      for (const c of wm.cities) {
+        if (
+          owners[c.regionId] === selection.polityId &&
+          (c.foundedJdn === null || displayedJdn >= c.foundedJdn)
+        ) {
           set.add(c.id);
         }
       }
@@ -2312,42 +2357,14 @@ export default function PeregrinuGame() {
       if (playerAction.mode === "settle") {
         return set;
       }
+      const owners = wm.getOwnersAtJdn(journeyJdn);
       if (playerAction.mode === "wander") {
-        const curCity =
-          currentCityId !== null ? world.meta.cities[currentCityId] : null;
-        let targetCompId = curCity
-          ? cityStateAtTick(curCity, journeyTick).p
-          : -1;
-        if (targetCompId === -1 && currentEnclave) {
-          for (const c of world.meta.cities) {
-            const st = cityStateAtTick(c, journeyTick);
-            if (st.k !== kingdomId) continue;
-            for (const s of world.slices) {
-              if (
-                s.kingdomId === kingdomId &&
-                journeyTick >= s.startTick &&
-                journeyTick <= s.endTick
-              ) {
-                for (let pIdx = 0; pIdx < s.rings.length; pIdx++) {
-                  if (
-                    currentEnclave.allowedSlicePolys.has(`${s.id}:${pIdx}`) &&
-                    pointInRing(c.lng, c.lat, s.rings[pIdx][0])
-                  ) {
-                    targetCompId = st.p;
-                    break;
-                  }
-                }
-              }
-              if (targetCompId !== -1) break;
-            }
-            if (targetCompId !== -1) break;
-          }
-        }
-        for (const c of world.meta.cities) {
-          const st = cityStateAtTick(c, journeyTick);
+        for (const c of wm.cities) {
+          if (c.foundedJdn !== null && journeyJdn < c.foundedJdn) continue;
+          if (owners[c.regionId] !== polityId) continue;
           if (
-            st.k === kingdomId &&
-            (targetCompId === -1 || st.p === targetCompId)
+            !currentEnclaveRegions ||
+            currentEnclaveRegions.has(c.regionId)
           ) {
             set.add(c.id);
           }
@@ -2356,8 +2373,12 @@ export default function PeregrinuGame() {
         return set;
       }
       if (playerAction.mode === "sail") {
-        for (const c of world.meta.cities) {
-          if (c.isPort && cityStateAtTick(c, journeyTick).k === kingdomId) {
+        for (const c of wm.cities) {
+          if (
+            c.isPort &&
+            owners[c.regionId] === polityId &&
+            (c.foundedJdn === null || journeyJdn >= c.foundedJdn)
+          ) {
             set.add(c.id);
           }
         }
@@ -2371,18 +2392,18 @@ export default function PeregrinuGame() {
     world,
     room,
     selection,
-    displayedTick,
+    displayedJdn,
     isPlayerEffectivelySelected,
     playerAction.mode,
     currentCityId,
-    journeyTick,
-    kingdomId,
-    currentEnclave,
+    journeyJdn,
+    polityId,
+    currentEnclaveRegions,
   ]);
 
   const selectedCityId = selection.kind === "city" ? selection.cityId : null;
-  const selectedKingdomId =
-    selection.kind === "country" ? selection.kingdomId : null;
+  const selectedPolityId =
+    selection.kind === "country" ? selection.polityId : null;
 
   const selectedCityHasSmoke = Boolean(
     room?.status === "playing" &&
@@ -2392,7 +2413,7 @@ export default function PeregrinuGame() {
   );
 
   const handleSelectCity = useCallback(
-    (city: HistoricalCity) => {
+    (city: WorldCity) => {
       setSelection({ kind: "city", cityId: city.id });
       frameCamera(city.lat, city.lng, 1.15, false);
     },
@@ -2400,22 +2421,22 @@ export default function PeregrinuGame() {
   );
 
   const handleSelectCountry = useCallback(
-    (kId: string) => {
-      if (!world) return;
-      setSelection({ kind: "country", kingdomId: kId });
-      const kf = computeKingdomCameraFrame(world.slices, displayedTick, kId);
+    (pId: number) => {
+      if (!world || pId <= 0) return;
+      setSelection({ kind: "country", polityId: pId });
+      const kf = world.world.computePolityCameraFrame(pId, displayedJdn);
       if (kf) {
         frameCamera(kf.centerLat, kf.centerLng, kf.cameraDist, false);
       }
     },
-    [world, displayedTick, frameCamera]
+    [world, displayedJdn, frameCamera]
   );
 
   const handleInspectChronicleEntry = useCallback(
     (entry: ChronicleEntry, idx: number) => {
       setActiveChronicleIdx(idx);
       if (room?.status === "playing") {
-        setScoutTick(entry.tick === journeyTick ? null : entry.tick);
+        setScoutJdn(entry.jdn === journeyJdn ? null : entry.jdn);
         if (entry.cityId !== undefined) {
           setSelection({ kind: "city", cityId: entry.cityId });
         } else {
@@ -2424,8 +2445,8 @@ export default function PeregrinuGame() {
         frameCamera(entry.lat, entry.lng, 1.22, false);
       } else if (room?.status === "reveal") {
         setIsCinematicPlaying(false);
-        setJourneyTick(entry.tick);
-        setKingdomId(entry.kingdomId);
+        setJourneyJdn(entry.jdn);
+        if (entry.polityId > 0) setPolityId(entry.polityId);
         setMedium(entry.medium);
         livePawnRef.current = {
           ...livePawnRef.current,
@@ -2438,7 +2459,7 @@ export default function PeregrinuGame() {
         frameCamera(entry.lat, entry.lng, 1.28, false);
       }
     },
-    [room?.status, journeyTick, frameCamera]
+    [room?.status, journeyJdn, frameCamera]
   );
 
   // Room API Handlers
@@ -2665,25 +2686,26 @@ export default function PeregrinuGame() {
     );
   }
 
+  const wm = world.world;
   const startCity = currentRoundSpec
-    ? world.meta.cities[currentRoundSpec.startCityId]
+    ? wm.cities[currentRoundSpec.startCityId]
     : null;
   const destCity = currentRoundSpec
-    ? world.meta.cities[currentRoundSpec.destCityId]
+    ? wm.cities[currentRoundSpec.destCityId]
     : null;
-  const destKingdomId = destCity
-    ? cityStateAtTick(destCity, displayedTick).k
-    : null;
-  const destKingdom = destKingdomId
-    ? world.meta.kingdoms[destKingdomId]
-    : undefined;
-  const playerKingdom = world.meta.kingdoms[kingdomId];
+  const destPolityId = destCity
+    ? wm.getCityOwnerAt(destCity.id, displayedJdn)
+    : -1;
+  const destPolity = destPolityId > 0 ? wm.polities[destPolityId] : undefined;
+  const playerPolity = polityId > 0 ? wm.polities[polityId] : undefined;
   const currentCity =
-    currentCityId !== null ? world.meta.cities[currentCityId] : null;
+    currentCityId !== null ? wm.cities[currentCityId] : null;
   const selectedCityObj =
-    selectedCityId !== null ? world.meta.cities[selectedCityId] : null;
+    selectedCityId !== null ? wm.cities[selectedCityId] : null;
   const selectedCountryObj =
-    selectedKingdomId !== null ? world.meta.kingdoms[selectedKingdomId] : null;
+    selectedPolityId !== null && selectedPolityId > 0
+      ? wm.polities[selectedPolityId]
+      : null;
 
   const showStartPin = Boolean(
     room &&
@@ -2706,120 +2728,39 @@ export default function PeregrinuGame() {
     room.status === "playing" &&
     !lockedIn &&
     isPlayerEffectivelySelected &&
-    scoutTick === null
+    scoutJdn === null
   ) {
     if (playerAction.mode === "settle") {
-      const targetInfo = tickToDateInfo(playerAction.targetTick);
+      const nextEv = playerAction.targetEvent;
       radialMenuNode = (
         <div
           id="settle-preview-menu"
-          className="relative -translate-x-1/2 -translate-y-full -mt-7 atlas-paper px-3 py-2 text-center min-w-[215px]"
+          className="relative -translate-x-1/2 -translate-y-full -mt-7 atlas-paper px-3 py-2 text-center min-w-[240px] max-w-[330px]"
         >
-          <div className="text-[10px] uppercase tracking-widest text-[#7a644b] font-bold">
-            Settle Until
-          </div>
-          <div
-            id="settle-target-date-label"
-            className="font-serif-atlas text-base font-bold text-[#23170e] mb-1.5"
+          <button
+            id="settle-cancel-button"
+            type="button"
+            onClick={handleCancelSettle}
+            className="absolute top-1.5 right-1.5 p-0.5 text-[#574430] hover:text-[#8b261d] cursor-pointer"
+            title="Exit Settle Mode"
+            aria-label="Exit settle mode"
           >
-            {targetInfo.seasonName} {targetInfo.year}
+            <X className="w-3.5 h-3.5" />
+          </button>
+          <div className="text-[10px] uppercase tracking-widest text-[#7a644b] font-bold mb-1.5 pr-4">
+            {nextEv ? "Previewing Next Historical Event" : "End of Realm History"}
           </div>
-          <div
-            id="settle-step-controls"
-            className="flex items-center justify-center gap-1 mb-2"
+          <button
+            id="settle-next-event-button"
+            type="button"
+            disabled={!nextEv}
+            onClick={handleConfirmSettle}
+            className="w-full atlas-btn-primary py-2 px-3 text-xs font-serif-atlas font-bold leading-snug cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
-            <button
-              id="settle-minus-year-button"
-              type="button"
-              disabled={playerAction.targetTick <= journeyTick}
-              onClick={() =>
-                setPlayerAction({
-                  mode: "settle",
-                  targetTick: Math.max(
-                    journeyTick,
-                    playerAction.targetTick - 4
-                  ),
-                })
-              }
-              className="atlas-btn px-1.5 py-0.5 text-[10px] font-mono font-bold cursor-pointer"
-              title="-1 Year"
-            >
-              -1y
-            </button>
-            <button
-              id="settle-minus-season-button"
-              type="button"
-              disabled={playerAction.targetTick <= journeyTick}
-              onClick={() =>
-                setPlayerAction({
-                  mode: "settle",
-                  targetTick: Math.max(
-                    journeyTick,
-                    playerAction.targetTick - 1
-                  ),
-                })
-              }
-              className="atlas-btn px-2.5 py-0.5 text-sm font-bold cursor-pointer"
-              title="-1 Season"
-            >
-              -
-            </button>
-            <button
-              id="settle-plus-season-button"
-              type="button"
-              disabled={playerAction.targetTick >= TOTAL_TICKS - 1}
-              onClick={() =>
-                setPlayerAction({
-                  mode: "settle",
-                  targetTick: Math.min(
-                    TOTAL_TICKS - 1,
-                    playerAction.targetTick + 1
-                  ),
-                })
-              }
-              className="atlas-btn px-2.5 py-0.5 text-sm font-bold cursor-pointer"
-              title="+1 Season"
-            >
-              +
-            </button>
-            <button
-              id="settle-plus-year-button"
-              type="button"
-              disabled={playerAction.targetTick >= TOTAL_TICKS - 1}
-              onClick={() =>
-                setPlayerAction({
-                  mode: "settle",
-                  targetTick: Math.min(
-                    TOTAL_TICKS - 1,
-                    playerAction.targetTick + 4
-                  ),
-                })
-              }
-              className="atlas-btn px-1.5 py-0.5 text-[10px] font-mono font-bold cursor-pointer"
-              title="+1 Year"
-            >
-              +1y
-            </button>
-          </div>
-          <div id="settle-confirm-actions" className="grid grid-cols-2 gap-1.5">
-            <button
-              id="settle-cancel-button"
-              type="button"
-              onClick={handleCancelSettle}
-              className="atlas-btn py-1 px-2 text-[11px] font-bold uppercase cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              id="settle-confirm-button"
-              type="button"
-              onClick={handleConfirmSettle}
-              className="atlas-btn-primary py-1 px-2 text-[11px] font-bold uppercase flex items-center justify-center gap-1 cursor-pointer"
-            >
-              <Check className="w-3 h-3" />
-              <span>Confirm</span>
-            </button>
-          </div>
+            {nextEv
+              ? `Settle to ${nextEv.dateLabel} (${nextEv.title})`
+              : `No further historical events for ${getPolityDisplayName(wm, polityId)}`}
+          </button>
         </div>
       );
     } else {
@@ -2876,7 +2817,7 @@ export default function PeregrinuGame() {
               disabled={!canSettleHere}
               onClick={handleEnterSettleMode}
               className="pointer-events-auto absolute left-4 -top-12 atlas-btn px-2.5 py-1 text-xs font-serif-atlas font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer shadow-md"
-              title="Settle on land and let historical years pass"
+              title="Settle on land and advance to the next historical event"
             >
               <Home className="w-3.5 h-3.5 text-[#8b261d]" />
               <span>Settle</span>
@@ -2902,7 +2843,7 @@ export default function PeregrinuGame() {
     room?.mode || selectedMode,
     hudLat,
     hudLng,
-    world.nav.terrainGrid
+    wm.terrainGrid
   );
 
   const mm = String(Math.floor(remainingSec / 60)).padStart(2, "0");
@@ -2914,21 +2855,16 @@ export default function PeregrinuGame() {
       className="relative w-screen h-screen overflow-hidden select-none"
     >
       <Globe3D
-        meta={world.meta}
-        slices={world.slices}
-        lands={world.lands}
-        foamPolys={world.foamPolys}
-        rippleLines={world.rippleLines}
-        terrainGrid={world.nav.terrainGrid}
-        currentTick={displayedTick}
+        world={wm}
+        currentJdn={displayedJdn}
         mode={room?.mode || selectedMode}
         livePawnRef={livePawnRef}
         countryVisibilityMode={countryVisibilityMode}
-        selectedKingdomId={selectedKingdomId}
-        playerKingdomId={!room || room.status === "lobby" ? "" : kingdomId}
-        allowedEnclaveSlicePolys={
-          countryVisibilityMode === "enclave_only" && currentEnclave
-            ? currentEnclave.allowedSlicePolys
+        selectedPolityId={selectedPolityId}
+        playerPolityId={!room || room.status === "lobby" ? 0 : polityId}
+        allowedEnclaveRegions={
+          countryVisibilityMode === "enclave_only"
+            ? currentEnclaveRegions
             : null
         }
         highlightedCityIds={highlightedCityIds}
@@ -2982,8 +2918,8 @@ export default function PeregrinuGame() {
           const found = revealPaths.find((r) => r.id === pid);
           if (found && found.points.length > 0) {
             const lastP = found.points[found.points.length - 1];
-            setJourneyTick(lastP.tick);
-            setScoutTick(null);
+            setJourneyJdn(lastP.jdn);
+            setScoutJdn(null);
           }
         }}
       />
@@ -3023,7 +2959,7 @@ export default function PeregrinuGame() {
                   onClick={() => handleSelectCity(startCity)}
                   className="font-serif-atlas font-bold text-[#2e5938] hover:underline cursor-pointer"
                 >
-                  {startCity.name}
+                  {getCityDisplayName(startCity, currentRoundSpec!.startJdn)}
                 </button>
                 <span className="text-[#7a644b]">→</span>
                 <button
@@ -3032,26 +2968,20 @@ export default function PeregrinuGame() {
                   onClick={() => handleSelectCity(destCity)}
                   className="font-serif-atlas font-bold text-[#8b261d] text-base hover:underline cursor-pointer"
                 >
-                  {destCity.name}
+                  {getCityDisplayName(destCity, displayedJdn)}
                 </button>
-                {destKingdom && (
+                {destPolity && (
                   <button
                     id="mission-dest-realm-button"
                     type="button"
-                    onClick={() => handleSelectCountry(destKingdom.id)}
+                    onClick={() => handleSelectCountry(destPolity.id)}
                     className="inline-flex items-center gap-1.5 text-xs bg-[#e6d6b0] border border-[#856b49] px-2 py-0.5 text-[#23170e] hover:border-[#23170e] cursor-pointer"
                   >
                     <span
                       className="w-2 h-2 border border-[#23170e]"
-                      style={{ backgroundColor: getCountryColor(destKingdom.id, destKingdom.color) }}
+                      style={{ backgroundColor: destPolity.color }}
                     />
-                    <span className="font-semibold">
-                      {getKingdomDisplayName(
-                        destKingdom.id,
-                        displayedTick,
-                        destKingdom.name
-                      )}
-                    </span>
+                    <span className="font-semibold">{destPolity.name}</span>
                   </button>
                 )}
               </div>
@@ -3078,10 +3008,41 @@ export default function PeregrinuGame() {
 
             <div className="h-6 w-px bg-[#856b49]/50" />
 
+            {/* Clean Current Atlas Date HUD Badge (replaces TimelineBar!) */}
+            <div id="current-date-hud-badge" className="text-left text-xs">
+              <div className="flex items-center gap-1 text-[10px] text-[#7a644b] uppercase tracking-wider font-bold">
+                <Calendar className="w-3 h-3 text-[#8b261d]" />
+                <span>
+                  {scoutJdn !== null
+                    ? "Inspecting Date"
+                    : playerAction.mode === "settle" && playerAction.targetEvent
+                      ? "Event Preview"
+                      : "Current Date"}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="font-serif-atlas text-base font-bold text-[#23170e]">
+                  {formatAtlasDate(displayedJdn)}
+                </span>
+                {scoutJdn !== null && scoutJdn !== journeyJdn && (
+                  <button
+                    id="return-to-journey-date-button"
+                    type="button"
+                    onClick={handleSelectPlayerAndRestore}
+                    className="atlas-btn px-1.5 py-0.5 text-[10px] font-bold uppercase cursor-pointer"
+                  >
+                    Return
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="h-6 w-px bg-[#856b49]/50" />
+
             <button
               id="current-realm-hud-button"
               type="button"
-              onClick={() => handleSelectCountry(kingdomId)}
+              onClick={() => handleSelectCountry(polityId)}
               className="text-left text-xs hover:underline cursor-pointer"
               title="Click to inspect your current country"
             >
@@ -3092,15 +3053,11 @@ export default function PeregrinuGame() {
                 <span
                   className="w-2.5 h-2.5 border border-[#23170e] shrink-0"
                   style={{
-                    backgroundColor: getCountryColor(kingdomId, playerKingdom?.color || "#8c7a5b"),
+                    backgroundColor: playerPolity?.color || "#8c7a5b",
                   }}
                 />
                 <span className="truncate max-w-[140px]">
-                  {getKingdomDisplayName(
-                    kingdomId,
-                    displayedTick,
-                    playerKingdom?.name
-                  )}
+                  {getPolityDisplayName(wm, polityId)}
                 </span>
               </div>
             </button>
@@ -3118,7 +3075,9 @@ export default function PeregrinuGame() {
               }`}
               title="Select traveler and restore current action"
             >
-              {currentCity ? `In ${currentCity.name}` : "Traveler"}
+              {currentCity
+                ? `In ${getCityDisplayName(currentCity, displayedJdn)}`
+                : "Traveler"}
             </button>
           </div>
 
@@ -3288,7 +3247,7 @@ export default function PeregrinuGame() {
             id="live-chronicle-list"
             className="flex-1 overflow-y-auto space-y-1.5 pr-1 text-xs"
           >
-            {normalizeChronicleEntries(chronicle, world.meta).map((entry, idx) => (
+            {normalizeChronicleEntries(chronicle, wm).map((entry, idx) => (
               <button
                 key={idx}
                 id={`live-chronicle-entry-${idx}`}
@@ -3312,7 +3271,7 @@ export default function PeregrinuGame() {
       {room && room.status === "playing" && room.mode === "adventurer" && (
         <div
           id="adventurer-telemetry-hud"
-          className="pointer-events-none fixed bottom-32 left-16 z-20"
+          className="pointer-events-none fixed bottom-5 left-16 z-20"
         >
           {medium === "land" ? (
             <div
@@ -3359,7 +3318,7 @@ export default function PeregrinuGame() {
       {/* Left-Side Camera Controls */}
       <div
         id="map-controls-bar"
-        className="pointer-events-auto fixed bottom-32 left-5 z-20 flex flex-col gap-1.5"
+        className="pointer-events-auto fixed bottom-5 left-5 z-20 flex flex-col gap-1.5"
       >
         <button
           id="zoom-in-hud-button"
@@ -3389,7 +3348,7 @@ export default function PeregrinuGame() {
             type="button"
             onClick={handleSelectPlayerAndRestore}
             className={`w-9 h-9 border flex items-center justify-center cursor-pointer ${
-              isPlayerEffectivelySelected && scoutTick === null
+              isPlayerEffectivelySelected && scoutJdn === null
                 ? "bg-[#8b261d] text-[#f9f3e5] border-[#4a110c]"
                 : "atlas-btn"
             }`}
@@ -3405,7 +3364,7 @@ export default function PeregrinuGame() {
             onClick={() => {
               setRoom(null);
               setSelection({ kind: "none" });
-              setScoutTick(null);
+              setScoutJdn(null);
               initializedRoundKeyRef.current = "";
               revealTriggeredKeyRef.current = "";
             }}
@@ -3417,18 +3376,40 @@ export default function PeregrinuGame() {
         )}
       </div>
 
+      {/* Lobby Atlas Date Badge & Local Map Editor Link */}
+      {(!room || room.status === "lobby") && (
+        <div
+          id="lobby-date-badge"
+          className="pointer-events-auto fixed bottom-5 right-5 z-20 flex items-center gap-2 atlas-paper px-3 py-1.5 text-xs"
+        >
+          <Calendar className="w-3.5 h-3.5 text-[#8b261d]" />
+          <span className="font-serif-atlas font-bold text-[#23170e]">
+            {formatAtlasDate(previewJdn)}
+          </span>
+          <div className="h-4 w-px bg-[#856b49]/50" />
+          <a
+            id="open-map-editor-link"
+            href="/editor"
+            className="inline-flex items-center gap-1 font-bold text-[#1f4b66] hover:underline"
+          >
+            <MapIcon className="w-3.5 h-3.5" />
+            <span>Map Editor</span>
+          </a>
+        </div>
+      )}
+
       {/* Selected City Popup */}
       {selectedCityObj && (
         <CityInfoPopup
           city={selectedCityObj}
-          meta={world.meta}
-          displayedTick={displayedTick}
+          world={wm}
+          displayedJdn={displayedJdn}
           onSelectCountry={handleSelectCountry}
-          onInspectTick={(targetTick) => {
-            if (!room || room.status === "lobby") setPreviewTick(targetTick);
+          onInspectJdn={(targetJdn) => {
+            if (!room || room.status === "lobby") setPreviewJdn(targetJdn);
             else if (room.status === "playing")
-              setScoutTick(targetTick === journeyTick ? null : targetTick);
-            else setJourneyTick(targetTick);
+              setScoutJdn(targetJdn === journeyJdn ? null : targetJdn);
+            else setJourneyJdn(targetJdn);
           }}
           onClose={() => setSelection({ kind: "none" })}
         />
@@ -3437,15 +3418,15 @@ export default function PeregrinuGame() {
       {/* Selected Country Popup */}
       {selectedCountryObj && (
         <CountryInfoPopup
-          kingdom={selectedCountryObj}
-          meta={world.meta}
-          displayedTick={displayedTick}
+          polity={selectedCountryObj}
+          world={wm}
+          displayedJdn={displayedJdn}
           onSelectCity={handleSelectCity}
-          onInspectTick={(targetTick) => {
-            if (!room || room.status === "lobby") setPreviewTick(targetTick);
+          onInspectJdn={(targetJdn) => {
+            if (!room || room.status === "lobby") setPreviewJdn(targetJdn);
             else if (room.status === "playing")
-              setScoutTick(targetTick === journeyTick ? null : targetTick);
-            else setJourneyTick(targetTick);
+              setScoutJdn(targetJdn === journeyJdn ? null : targetJdn);
+            else setJourneyJdn(targetJdn);
           }}
           onClose={() => setSelection({ kind: "none" })}
         />
@@ -3487,12 +3468,12 @@ export default function PeregrinuGame() {
         currentRoundSpec && (
           <RevealOverlay
             room={room}
-            meta={world.meta}
+            world={wm}
             playerId={playerId}
             roundSpec={currentRoundSpec}
             isCinematicPlaying={isCinematicPlaying}
-            displayedTick={displayedTick}
-            currentKingdomId={kingdomId}
+            displayedJdn={displayedJdn}
+            currentPolityId={polityId}
             replayingPathId={replayingPathId}
             replayingPathLabel={replayingPathLabel}
             selectedPathId={selectedPathId}
@@ -3503,8 +3484,8 @@ export default function PeregrinuGame() {
               const found = revealPaths.find((r) => r.id === pid);
               if (found && found.points.length > 0) {
                 const lastP = found.points[found.points.length - 1];
-                setJourneyTick(lastP.tick);
-                setScoutTick(null);
+                setJourneyJdn(lastP.jdn);
+                setScoutJdn(null);
               }
             }}
             onReplayPath={startPathReplay}
@@ -3515,7 +3496,7 @@ export default function PeregrinuGame() {
               setFloatingEvents([]);
               const pts = replayDataRef.current.pts;
               if (pts.length > 0) {
-                setJourneyTick(pts[pts.length - 1].tick);
+                setJourneyJdn(pts[pts.length - 1].jdn);
               }
             }}
             onNextRound={handleNextRound}
@@ -3523,39 +3504,12 @@ export default function PeregrinuGame() {
             onExitToMenu={() => {
               setRoom(null);
               setSelection({ kind: "none" });
-              setScoutTick(null);
+              setScoutJdn(null);
               initializedRoundKeyRef.current = "";
               revealTriggeredKeyRef.current = "";
             }}
           />
         )}
-
-      {/* Bottom Historical Timeline Bar */}
-      <div
-        id="timeline-bar-container"
-        className="pointer-events-none fixed bottom-0 inset-x-0 z-20"
-      >
-        <TimelineBar
-          meta={world.meta}
-          displayedTick={displayedTick}
-          journeyTick={journeyTick}
-          isScoutingTimeline={scoutTick !== null && scoutTick !== journeyTick}
-          isPlaying={Boolean(room && room.status === "playing" && !lockedIn)}
-          selectedCity={selectedCityObj}
-          selectedCountry={selectedCountryObj}
-          onScrubTimeline={(newTick) => {
-            if (!room || room.status === "lobby") {
-              setPreviewTick(newTick);
-            } else if (room.status === "playing") {
-              setScoutTick(newTick === journeyTick ? null : newTick);
-            } else {
-              setIsCinematicPlaying(false);
-              setJourneyTick(newTick);
-            }
-          }}
-          onReturnToTravelerTick={handleSelectPlayerAndRestore}
-        />
-      </div>
     </main>
   );
 }

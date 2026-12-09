@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start --port 3000",
     "typecheck": "tsc --noEmit",
-    "build:data": "python3 scripts/fetch_wikipedia_data.py && uv run --with shapely scripts/build_historical_data.py"
+    "build:data": "uv run --with shapely scripts/build_world_db.py && uv run --with shapely scripts/compile_world_bundles.py"
   },
   "dependencies": {
     "earcut": "^3.0.1",

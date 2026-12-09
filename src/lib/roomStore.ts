@@ -12,7 +12,7 @@ import { getServerSolver } from "./worldDataServer";
 
 const MAX_PLAYERS = 20;
 const ROOM_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
-const TMP_STORE_PATH = path.join(os.tmpdir(), "peregrinu-rooms-v1.json");
+const TMP_STORE_PATH = path.join(os.tmpdir(), "peregrinu-rooms-v2.json");
 
 const PLAYER_PALETTE = [
   "#1d4e6e", // Prussian blue
@@ -298,10 +298,11 @@ export async function checkAndAdvanceRoundTimer(
     return false;
   }
 
-  const { meta } = getServerSolver();
+  const { world } = getServerSolver();
   const rSpec = room.rounds[roundNum - 1];
-  const startCity = meta.cities[rSpec.startCityId];
-  const destCity = meta.cities[rSpec.destCityId];
+  const startCity = world.cities[rSpec.startCityId];
+  const destCity = world.cities[rSpec.destCityId];
+  const startPolityId = world.getCityOwnerAt(startCity.id, rSpec.startJdn);
 
   for (const p of room.players) {
     let sub = subs[p.id];
@@ -322,6 +323,7 @@ export async function checkAndAdvanceRoundTimer(
         lockedIn: true,
         submittedAt: Date.now(),
         yearsElapsed: 0,
+        daysElapsed: 0,
         landKm: 0,
         seaKm: 0,
         totalPoints: dnfPts,
@@ -329,9 +331,9 @@ export async function checkAndAdvanceRoundTimer(
           {
             lat: startCity.lat,
             lng: startCity.lng,
-            tick: rSpec.startTick,
+            jdn: rSpec.startJdn,
             medium: "land",
-            kingdomId: startCity.runs[0].k,
+            polityId: startPolityId,
             cityId: startCity.id,
             event: "Did not reach destination before timer expired",
           },
@@ -340,12 +342,12 @@ export async function checkAndAdvanceRoundTimer(
         chronicle: [
           {
             text: "Did not reach destination before timer expired",
-            tick: rSpec.startTick,
+            jdn: rSpec.startJdn,
             lat: startCity.lat,
             lng: startCity.lng,
             medium: "land",
             pawnState: "stagecoach",
-            kingdomId: startCity.runs[0].k,
+            polityId: startPolityId,
             cityId: startCity.id,
           },
         ],
@@ -426,6 +428,7 @@ export function sanitizeRoomForViewer(
     return {
       ...r,
       bestPath: {
+        daysElapsed: 0,
         yearsElapsed: 0,
         landKm: 0,
         seaKm: 0,
@@ -451,6 +454,7 @@ export function sanitizeRoomForViewer(
         reachedDestination: sub.reachedDestination && sub.lockedIn,
         lockedIn: sub.lockedIn,
         submittedAt: sub.submittedAt,
+        daysElapsed: 0,
         yearsElapsed: 0,
         landKm: 0,
         seaKm: 0,
