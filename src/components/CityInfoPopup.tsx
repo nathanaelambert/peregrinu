@@ -2,6 +2,7 @@
 
 import React, { useMemo } from "react";
 import { Anchor, ExternalLink, Landmark, MapPin, X } from "lucide-react";
+import { getCountryColor } from "@/lib/countryColors";
 import { cityStateAtTick, tickToDateInfo } from "@/lib/geography";
 import { WorldMetaData } from "@/lib/solver";
 import { HistoricalCity } from "@/lib/types";
@@ -82,7 +83,7 @@ export default function CityInfoPopup({
           >
             <span
               className="w-3 h-3 border border-[#23170e] shrink-0"
-              style={{ backgroundColor: curKingdom?.color || "#8c7a5b" }}
+              style={{ backgroundColor: getCountryColor(curState.k, curKingdom?.color || "#8c7a5b") }}
             />
             <span className="font-serif-atlas text-lg font-bold text-[#23170e]">
               {curKingdom?.name || curState.k}
@@ -143,7 +144,7 @@ export default function CityInfoPopup({
                   >
                     <span
                       className="w-2.5 h-2.5 border border-[#23170e] shrink-0"
-                      style={{ backgroundColor: kMeta?.color || "#8c7a5b" }}
+                      style={{ backgroundColor: getCountryColor(era.k, kMeta?.color || "#8c7a5b") }}
                     />
                     <span className="font-bold text-[#23170e] truncate">
                       {kMeta?.name || era.k}

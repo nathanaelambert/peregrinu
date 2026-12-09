@@ -39,6 +39,7 @@ import LobbyOverlay from "./LobbyOverlay";
 import MobileJoystick, { HelmVector } from "./MobileJoystick";
 import RevealOverlay from "./RevealOverlay";
 import TimelineBar from "./TimelineBar";
+import { getCountryColor } from "@/lib/countryColors";
 import {
   computeCurrentEnclave,
   computeKingdomCameraFrame,
@@ -2744,7 +2745,7 @@ export default function PeregrinuGame() {
                   >
                     <span
                       className="w-2 h-2 border border-[#23170e]"
-                      style={{ backgroundColor: destKingdom.color }}
+                      style={{ backgroundColor: getCountryColor(destKingdom.id, destKingdom.color) }}
                     />
                     <span className="font-semibold">{destKingdom.name}</span>
                   </button>
@@ -2782,7 +2783,7 @@ export default function PeregrinuGame() {
                 <span
                   className="w-2.5 h-2.5 border border-[#23170e] shrink-0"
                   style={{
-                    backgroundColor: playerKingdom?.color || "#8c7a5b",
+                    backgroundColor: getCountryColor(kingdomId, playerKingdom?.color || "#8c7a5b"),
                   }}
                 />
                 <span className="truncate max-w-[140px]">

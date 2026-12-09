@@ -7,6 +7,7 @@ import polygonClipping, {
   Polygon as ClipPolygon,
 } from "polygon-clipping";
 import * as THREE from "three";
+import { getCountryColor } from "@/lib/countryColors";
 import {
   cityStateAtTick,
   haversineKm,
@@ -135,9 +136,9 @@ const MINIATURE_SURFACE_R = 1.00005;
 const TRAIL_FADE_DURATION_MS = 10_000;
 
 /**
- * Rich, saturated antique watercolor palette conversion:
- * Boosts chroma slightly while blending gently with warm archival paper so neighboring
- * countries stay vibrantly distinct and never collapse into similar shades of grey.
+ * Converts a fixed country hex color into exact normal & highlighted selection hex integers.
+ * Preserves the exact fixed hue & saturation from `COUNTRY_COLORS` so no two countries
+ * ever wash out into the same shade.
  */
 function toAntiqueCountryColors(hex: string): {
   normalHex: number;
@@ -145,27 +146,17 @@ function toAntiqueCountryColors(hex: string): {
 } {
   const clean = hex.replace("#", "");
   const num = parseInt(clean, 16) || 0xb88456;
-  const r0 = ((num >> 16) & 255) / 255;
-  const g0 = ((num >> 8) & 255) / 255;
-  const b0 = (num & 255) / 255;
+  const r0 = (num >> 16) & 255;
+  const g0 = (num >> 8) & 255;
+  const b0 = num & 255;
 
-  const lum = 0.299 * r0 + 0.587 * g0 + 0.114 * b0;
-  // Slightly boost chroma (1.22x) away from neutral grey!
-  const sr0 = Math.max(0, Math.min(1, lum + (r0 - lum) * 1.22));
-  const sg0 = Math.max(0, Math.min(1, lum + (g0 - lum) * 1.22));
-  const sb0 = Math.max(0, Math.min(1, lum + (b0 - lum) * 1.22));
-
-  // Keep 76% vibrant pigment + 24% warm archival parchment (#faf1dc)
-  const nr = Math.round((sr0 * 0.76 + 0.98 * 0.24) * 255);
-  const ng = Math.round((sg0 * 0.76 + 0.945 * 0.24) * 255);
-  const nb = Math.round((sb0 * 0.74 + 0.86 * 0.26) * 255);
-
-  const selR = Math.round((sr0 * 0.9 + 0.98 * 0.1) * 255);
-  const selG = Math.round((sg0 * 0.88 + 0.9 * 0.12) * 255);
-  const selB = Math.round((sb0 * 0.86 + 0.76 * 0.14) * 255);
+  // Brighten gently when selected/highlighted while preserving hue identity
+  const selR = Math.min(255, Math.round(r0 + (255 - r0) * 0.22));
+  const selG = Math.min(255, Math.round(g0 + (255 - g0) * 0.2));
+  const selB = Math.min(255, Math.round(b0 + (255 - b0) * 0.15));
 
   return {
-    normalHex: (nr << 16) | (ng << 8) | nb,
+    normalHex: num,
     selectedHex: (selR << 16) | (selG << 8) | selB,
   };
 }
@@ -2608,7 +2599,7 @@ export default function Globe3D({
       if (!cached) {
         const kMeta = meta.kingdoms[s.kingdomId];
         const { normalHex, selectedHex } = toAntiqueCountryColors(
-          kMeta ? kMeta.color : "#b88456"
+          getCountryColor(s.kingdomId, kMeta?.color)
         );
         const polyMeshes: THREE.Mesh[] = [];
         const polyMats: THREE.MeshStandardMaterial[] = [];

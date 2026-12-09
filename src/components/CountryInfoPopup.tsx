@@ -2,6 +2,7 @@
 
 import React, { useMemo } from "react";
 import { BookOpen, ExternalLink, Landmark, MapPin, X } from "lucide-react";
+import { getCountryColor } from "@/lib/countryColors";
 import { cityStateAtTick, tickToDateInfo } from "@/lib/geography";
 import { WorldMetaData } from "@/lib/solver";
 import { HistoricalCity, KingdomMeta } from "@/lib/types";
@@ -50,7 +51,7 @@ export default function CountryInfoPopup({
           <div className="flex items-center gap-2 mt-1">
             <span
               className="w-3.5 h-3.5 border border-[#23170e] shrink-0"
-              style={{ backgroundColor: kingdom.color }}
+              style={{ backgroundColor: getCountryColor(kingdom.id, kingdom.color) }}
             />
             <h3 className="font-serif-atlas text-2xl font-bold text-[#23170e] leading-tight truncate">
               {kingdom.name}

@@ -1,4 +1,15 @@
-## 
+## Future Updates
+1. The client polls the room every 2s or so. This should be changed where the client establishes a websocket with the room instead.
+
+
+
+## 2026 Dec 08 20:16 - Replay
+1. ![missing trail](image-6.png). Sometimes the trail disapears from the the replay.
+2. ![blocked boat](image-7.png). Sometimes the ship stays in one place during replay while it actually is supposed to be somewhere else. Thoroughly fix rendering during replay that no such weird actifacts happen. Make sure the trail appears correctly even though the globe might be rotating and the ship visibly moves faster. Also pay attention to the ship teleporting when in the 500km radius of the city and settling. This must be interpolated to smoothly move the boat to the city. And distance must be accounted.
+
+## 2026 Dec 08 19:31 - Better Colors
+1. Assign each country to one color, fix it in the code. This must be consistent from one game to another where the same country uses always the same color. Diversify colors by varying saturation so no two countries that exist at the same time are the same color. 
+2. ![broken colors](image-5.png). Some countries look very bad at max zoom. The coastline and the country color should match, so I don't see the empty land underneath. This needs serious improvement. The smooth approximate shape is fine but needs to match. 
 ## 2026 Dec 08 17:04 - Adjusting Trail
 1. ![trail](image-2.png) the trail looks weird at low speed and sharp angles. 
 2. ![blocked coach](image-3.png). The coach can be blocked sometimes. The sail is not available and moving around does nothing. The coach is still close to the city as "wander" still shows the city in 3d. The coach should not be blocked. Reproduce the bug and diagnose the issue.

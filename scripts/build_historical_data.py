@@ -384,6 +384,7 @@ def main():
             i += seg_len + 6
 
     land_features_out = []
+    exact_perm_polys = []
     for p in permanent_land_mp.geoms:
         if p.area < 8e-4:
             continue
@@ -396,7 +397,14 @@ def main():
                 "rings": rings,
                 "bbox": bbox,
             })
+            for pr in rings:
+                ep = Polygon(pr[0], pr[1:] if len(pr) > 1 else [])
+                if not ep.is_valid:
+                    ep = ep.buffer(0)
+                if not ep.is_empty:
+                    exact_perm_polys.extend(to_multipolygon(ep).geoms)
 
+    exact_panama_polys = []
     if not panama_plug_mp.is_empty:
         rings, bbox, _, _ = poly_to_rings(panama_plug_mp, tol=0.002)
         if rings:
@@ -407,6 +415,17 @@ def main():
                 "rings": rings,
                 "bbox": bbox,
             })
+            for pr in rings:
+                ep = Polygon(pr[0], pr[1:] if len(pr) > 1 else [])
+                if not ep.is_valid:
+                    ep = ep.buffer(0)
+                if not ep.is_empty:
+                    exact_panama_polys.extend(to_multipolygon(ep).geoms)
+
+    # Use the EXACT serialized & rounded land-physical.json geometry as the clipping mask
+    # so every country coastline shares bit-for-bit identical vertices with land-physical.json!
+    permanent_land_mp = to_multipolygon(unary_union(exact_perm_polys))
+    panama_plug_mp = to_multipolygon(unary_union(exact_panama_polys)) if exact_panama_polys else MultiPolygon()
 
     land_out_path = OUT / "land-physical.json"
     with open(land_out_path, "w") as f:
@@ -661,10 +680,9 @@ def main():
             final_slices.append(sl)
 
     print("4. Aligning Country Coasts 100% to Smooth Coastlines & Extracting Internal-Only Land Borders...")
-    # Tile smooth physical land & coastal boundary into fast 8x8 deg spatial tiles!
+    # Tile EXACT serialized physical land & coastal boundary into fast 8x8 deg spatial tiles!
     land_tiles = []
     coast_band_tiles = []
-    coastal_near_tiles = []
     for tx in range(-180, 180, 8):
         for ty in range(-66, 84, 8):
             tbox = box(tx, ty, tx + 8, ty + 8)
@@ -674,64 +692,73 @@ def main():
             if lp.is_empty:
                 continue
             land_tiles.append(lp)
-            # Extract true coastline segments inside tbox (excluding tile cut edges)
             b_line = permanent_land_mp.boundary.intersection(tbox.buffer(0.05))
             if not b_line.is_empty:
                 coast_band_tiles.append(b_line.buffer(0.016, quad_segs=2))
-                near_zone = lp.intersection(b_line.buffer(0.36, quad_segs=2))
-                if not near_zone.is_empty:
-                    coastal_near_tiles.append(near_zone)
 
     tile_tree = STRtree(land_tiles)
     coast_band_tree = STRtree(coast_band_tiles) if coast_band_tiles else None
 
-    # Compute coastal headland fringe per 8x8 tile (fast local difference instead of global union)
-    sample_1930_polys = [s["poly"] for s in raw_slices if s["d_start"].year <= 1930 <= s["d_end"].year and not s["poly"].is_empty]
-    sample_1930_tree = STRtree(sample_1930_polys)
-    fringe_tiles = []
-    for nz in coastal_near_tiles:
-        c_idxs = sample_1930_tree.query(nz)
-        if len(c_idxs) == 0:
-            fringe_tiles.append(nz)
-        else:
-            fp = nz.difference(unary_union([sample_1930_polys[int(i)] for i in c_idxs]))
-            if not fp.is_empty and fp.area >= 1e-4:
-                fringe_tiles.append(fp)
-    fringe_tree = STRtree(fringe_tiles) if fringe_tiles else None
+    def clip_to_land(geom, include_panama: bool) -> MultiPolygon:
+        if geom.is_empty:
+            return MultiPolygon()
+        t_idxs = tile_tree.query(geom)
+        pieces = []
+        for ti in t_idxs:
+            inter = geom.intersection(land_tiles[int(ti)])
+            if not inter.is_empty:
+                pieces.append(inter)
+        if include_panama and not panama_plug_mp.is_empty and geom.intersects(panama_plug_mp):
+            inter_p = geom.intersection(panama_plug_mp)
+            if not inter_p.is_empty:
+                pieces.append(inter_p)
+        if not pieces:
+            return MultiPolygon()
+        return to_multipolygon(unary_union(pieces))
 
-    # Precompute simplified neighbor guard buffers ONCE so we never call .buffer() in inner loops!
-    slice_polys_raw = [sl["poly"] for sl in final_slices]
-    slice_guard_bufs = [
-        sl["poly"].simplify(0.02, preserve_topology=False).buffer(0.11, quad_segs=2)
-        if not sl["poly"].is_empty else Polygon()
-        for sl in final_slices
-    ]
-    slice_guard_tree = STRtree(slice_guard_bufs)
-
-    serialized_slices = []
-    kept_slices = []
-
-    for s_idx, sl in enumerate(final_slices):
+    # Step 4a: Pre-simplify raw country inland boundaries BEFORE clipping to exact smooth coastlines,
+    # then run progressive neighbor-respecting expansion passes so coastal headlands, border wedges,
+    # and tiny CShapes interior seam holes are filled cleanly with zero overlap and zero 12km guard gaps!
+    expanded_polys: list[MultiPolygon] = []
+    for sl in final_slices:
         mp = sl["poly"]
         if mp.is_empty:
+            expanded_polys.append(MultiPolygon())
             continue
+        simp = to_multipolygon(mp.simplify(0.004, preserve_topology=True))
+        if simp.is_empty:
+            simp = mp
+        expanded_polys.append(clip_to_land(simp, sl["endTick"] < panama_open_tick))
 
-        # Expand individual sub-polygons into uncovered coastal headlands while respecting neighbors
-        expanded_parts = list(mp.geoms)
-        if fringe_tree is not None:
-            for sub_p in mp.geoms:
-                if sub_p.area < 5e-4:
+    # Progressive conformal expansion: small steps first so neighboring countries meet at the
+    # exact midline on coastal headlands & wedges without leaving gaps or overlapping neighbors!
+    # Using boundary.buffer(step_r) on individual sub-polygons avoids diffing huge continental interiors.
+    for step_r in (0.025, 0.08, 0.20, 0.38):
+        exp_tree = STRtree(expanded_polys)
+        for s_idx, sl in enumerate(final_slices):
+            cur_mp = expanded_polys[s_idx]
+            if cur_mp.is_empty:
+                continue
+            inc_pan = sl["endTick"] < panama_open_tick
+            new_claims = []
+            for sub_p in cur_mp.geoms:
+                if sub_p.area < 1e-5:
                     continue
-                sub_env = box(*sub_p.bounds).buffer(0.35)
-                f_idxs = fringe_tree.query(sub_env)
-                if len(f_idxs) == 0:
+                ring_zone = sub_p.simplify(0.012, preserve_topology=False).boundary.buffer(
+                    step_r, join_style=1, quad_segs=3
+                )
+                land_zone = clip_to_land(ring_zone, inc_pan)
+                if land_zone.is_empty:
                     continue
-                cand_fringe = unary_union([fringe_tiles[int(i)] for i in f_idxs])
-                claim = sub_p.simplify(0.015, preserve_topology=False).buffer(0.34, join_style=1, quad_segs=3).intersection(cand_fringe)
-                if claim.is_empty or claim.area < 1e-4:
+                uncovered = land_zone.difference(sub_p)
+                if uncovered.is_empty or uncovered.area < 1e-5:
                     continue
-                g_idxs = slice_guard_tree.query(claim)
-                for ni in g_idxs:
+
+                # Subtract exact (unbuffered!) concurrent neighbor sub-polygons overlapping `uncovered`
+                ux0, uy0, ux1, uy1 = uncovered.bounds
+                n_idxs = exp_tree.query(uncovered)
+                nbr_geoms = []
+                for ni in n_idxs:
                     ni = int(ni)
                     if ni == s_idx:
                         continue
@@ -739,34 +766,78 @@ def main():
                     if other["kingdomId"] == sl["kingdomId"]:
                         continue
                     if max(sl["startTick"], other["startTick"]) <= min(sl["endTick"], other["endTick"]):
-                        claim = claim.difference(slice_guard_bufs[ni])
-                        if claim.is_empty:
-                            break
-                if not claim.is_empty and claim.area >= 1e-4:
-                    expanded_parts.append(claim)
+                        op = expanded_polys[ni]
+                        for osp in op.geoms:
+                            ox0, oy0, ox1, oy1 = osp.bounds
+                            if ox1 < ux0 or ox0 > ux1 or oy1 < uy0 or oy0 > uy1:
+                                continue
+                            if osp.intersects(uncovered):
+                                nbr_geoms.append(osp)
+                if nbr_geoms:
+                    uncovered = uncovered.difference(unary_union(nbr_geoms))
+                if not uncovered.is_empty and uncovered.area >= 1e-5:
+                    new_claims.append(uncovered)
 
-        expanded = unary_union(expanded_parts) if len(expanded_parts) > 1 else mp
+            if new_claims:
+                expanded_polys[s_idx] = to_multipolygon(unary_union([cur_mp, *new_claims]))
+        print(f"   Completed conformal coast-expansion pass r={step_r} deg", flush=True)
 
-        # Clip strictly to smooth physical land tiles!
-        t_idxs = tile_tree.query(expanded)
-        if len(t_idxs) == 0:
-            continue
-        pieces = []
-        for ti in t_idxs:
-            inter = expanded.intersection(land_tiles[int(ti)])
-            if not inter.is_empty:
-                pieces.append(inter)
-        if sl["endTick"] < panama_open_tick and not panama_plug_mp.is_empty and expanded.intersects(panama_plug_mp):
-            pieces.append(expanded.intersection(panama_plug_mp))
-        if not pieces:
-            continue
+    # Final pass: fill any tiny spurious interior CShapes holes (< 0.25 deg^2) that lie on physical land
+    # and do NOT belong to any concurrent enclave country!
+    final_exp_tree = STRtree(expanded_polys)
+    serialized_slices = []
+    kept_slices = []
 
-        clipped_mp = to_multipolygon(unary_union(pieces))
+    for s_idx, sl in enumerate(final_slices):
+        clipped_mp = expanded_polys[s_idx]
         if clipped_mp.is_empty:
             continue
 
+        inc_pan = sl["endTick"] < panama_open_tick
+        filled_geoms = []
+        changed = False
+        for p in clipped_mp.geoms:
+            if not p.interiors:
+                filled_geoms.append(p)
+                continue
+            kept_holes = []
+            for ir in p.interiors:
+                hp = Polygon(ir)
+                if hp.area >= 0.25:
+                    kept_holes.append(ir)
+                    continue
+                # Keep hole if it represents real water (not covered by physical land)
+                hp_land = clip_to_land(hp, inc_pan)
+                if hp_land.area < hp.area * 0.85:
+                    kept_holes.append(ir)
+                    continue
+                # Keep hole if a concurrent other country sits inside it (e.g. San Marino, Lesotho)
+                has_enclave = False
+                for ni in final_exp_tree.query(hp):
+                    ni = int(ni)
+                    if ni == s_idx:
+                        continue
+                    other = final_slices[ni]
+                    if other["kingdomId"] == sl["kingdomId"]:
+                        continue
+                    if max(sl["startTick"], other["startTick"]) <= min(sl["endTick"], other["endTick"]):
+                        if expanded_polys[ni].intersects(hp):
+                            has_enclave = True
+                            break
+                if has_enclave:
+                    kept_holes.append(ir)
+                else:
+                    changed = True
+            filled_geoms.append(Polygon(p.exterior, kept_holes))
+
+        if changed:
+            clipped_mp = clip_to_land(unary_union(filled_geoms), inc_pan)
+            if clipped_mp.is_empty:
+                continue
+
         sl["poly"] = clipped_mp
-        rings, bbox, label_pt, area_deg2 = poly_to_rings(clipped_mp, tol=0.005)
+        # tol=0.0 preserves 100% exact vertex identity with land-physical.json coastlines!
+        rings, bbox, label_pt, area_deg2 = poly_to_rings(clipped_mp, tol=0.0)
         if not rings:
             continue
 
