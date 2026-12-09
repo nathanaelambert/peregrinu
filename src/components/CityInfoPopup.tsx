@@ -53,9 +53,15 @@ export default function CityInfoPopup({
   const lngLabel = `${Math.abs(city.lng).toFixed(2)}° ${city.lng >= 0 ? "E" : "W"}`;
 
   return (
-    <div className="pointer-events-auto fixed top-20 right-5 z-30 w-80 sm:w-92 atlas-paper p-4 max-h-[calc(100vh-12rem)] flex flex-col">
+    <div
+      id="city-info-popup"
+      className="pointer-events-auto fixed top-20 right-5 z-30 w-80 sm:w-92 atlas-paper p-4 max-h-[calc(100vh-12rem)] flex flex-col"
+    >
       {/* Header */}
-      <div className="flex items-start justify-between gap-2 border-b border-[#856b49]/60 pb-2.5 mb-3">
+      <div
+        id="city-info-header"
+        className="flex items-start justify-between gap-2 border-b border-[#856b49]/60 pb-2.5 mb-3"
+      >
         <div>
           <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-widest text-[#7a644b] font-bold">
             {city.isPort ? (
@@ -72,6 +78,7 @@ export default function CityInfoPopup({
           </h3>
         </div>
         <button
+          id="city-info-close-button"
           onClick={onClose}
           className="atlas-btn p-1 cursor-pointer"
           aria-label="Close city popup"
@@ -81,12 +88,16 @@ export default function CityInfoPopup({
       </div>
 
       {/* Current Country / Realm (clickable to select country!) */}
-      <div className="bg-[#e6d7b4]/70 border border-[#856b49]/70 px-3 py-2 mb-3">
+      <div
+        id="city-info-current-realm"
+        className="bg-[#e6d7b4]/70 border border-[#856b49]/70 px-3 py-2 mb-3"
+      >
         <div className="text-[10px] uppercase tracking-widest text-[#574430] font-bold">
           Belongs to Land ({tickToDateInfo(displayedTick).label})
         </div>
         <div className="flex items-center justify-between gap-2 mt-1">
           <button
+            id="city-info-realm-name-button"
             type="button"
             onClick={() => onSelectCountry(curState.k)}
             className="flex items-center gap-2 text-left hover:underline cursor-pointer"
@@ -100,6 +111,7 @@ export default function CityInfoPopup({
             </span>
           </button>
           <button
+            id="city-info-realm-inspect-button"
             type="button"
             onClick={() => onSelectCountry(curState.k)}
             className="atlas-btn px-2 py-0.5 text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer shrink-0"
@@ -111,7 +123,10 @@ export default function CityInfoPopup({
       </div>
 
       {/* Sovereignty History + Matching Wikipedia Events */}
-      <div className="flex-1 overflow-y-auto pr-1">
+      <div
+        id="city-info-sovereignty-history"
+        className="flex-1 overflow-y-auto pr-1"
+      >
         <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-[#574430] font-bold mb-1.5">
           <span>Sovereignty History</span>
           <span className="text-[10px] font-normal italic lowercase text-[#7a644b]">
@@ -121,7 +136,7 @@ export default function CityInfoPopup({
           </span>
         </div>
 
-        <div className="space-y-1.5">
+        <div id="city-info-sovereignty-list" className="space-y-1.5">
           {sovereigntyEras.map((era, idx) => {
             const kMeta = meta.kingdoms[era.k];
             const isCurrent =
@@ -140,6 +155,8 @@ export default function CityInfoPopup({
             return (
               <div
                 key={idx}
+                id={`city-info-era-${idx}`}
+                data-component="city-info-era"
                 className={`px-2.5 py-1.5 border text-xs transition ${
                   isCurrent
                     ? "bg-[#dfd0ab] border-2 border-[#59432a]"
@@ -148,6 +165,7 @@ export default function CityInfoPopup({
               >
                 <div className="flex items-center justify-between gap-2">
                   <button
+                    id={`city-info-era-realm-button-${idx}`}
                     type="button"
                     onClick={() => onInspectTick(era.s)}
                     className="flex items-center gap-2 min-w-0 text-left hover:underline cursor-pointer"
@@ -161,6 +179,7 @@ export default function CityInfoPopup({
                     </span>
                   </button>
                   <button
+                    id={`city-info-era-dates-button-${idx}`}
                     type="button"
                     onClick={() => onInspectTick(era.s)}
                     className="font-mono text-[10px] text-[#574430] hover:text-[#8b261d] shrink-0 cursor-pointer"
@@ -171,7 +190,10 @@ export default function CityInfoPopup({
                 </div>
 
                 {matchingEv && (
-                  <div className="flex items-center justify-between gap-1 mt-1 pt-1 border-t border-[#856b49]/30 text-[11px] text-[#574430]">
+                  <div
+                    id={`city-info-era-event-${idx}`}
+                    className="flex items-center justify-between gap-1 mt-1 pt-1 border-t border-[#856b49]/30 text-[11px] text-[#574430]"
+                  >
                     <span className="italic truncate">{matchingEv.title}</span>
                     {matchingEv.wikipediaUrl && (
                       <a

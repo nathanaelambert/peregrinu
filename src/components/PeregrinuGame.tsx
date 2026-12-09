@@ -2632,8 +2632,11 @@ export default function PeregrinuGame() {
 
   if (loadError) {
     return (
-      <div className="w-screen h-screen flex items-center justify-center p-6 text-center">
-        <div className="atlas-paper p-6 max-w-md">
+      <div
+        id="load-error-screen"
+        className="w-screen h-screen flex items-center justify-center p-6 text-center"
+      >
+        <div id="load-error-card" className="atlas-paper p-6 max-w-md">
           <h2 className="font-serif-atlas text-2xl font-bold text-[#8b261d] mb-2">
             Atlas Load Error
           </h2>
@@ -2645,8 +2648,11 @@ export default function PeregrinuGame() {
 
   if (!world) {
     return (
-      <div className="w-screen h-screen flex flex-col items-center justify-center">
-        <div className="atlas-paper px-8 py-6 text-center">
+      <div
+        id="loading-screen"
+        className="w-screen h-screen flex flex-col items-center justify-center"
+      >
+        <div id="loading-card" className="atlas-paper px-8 py-6 text-center">
           <div className="w-8 h-8 border-2 border-[#8b261d] border-t-transparent animate-spin mx-auto mb-3" />
           <h2 className="font-serif-atlas text-2xl font-bold tracking-widest text-[#23170e]">
             PEREGRINU
@@ -2705,15 +2711,25 @@ export default function PeregrinuGame() {
     if (playerAction.mode === "settle") {
       const targetInfo = tickToDateInfo(playerAction.targetTick);
       radialMenuNode = (
-        <div className="relative -translate-x-1/2 -translate-y-full -mt-7 atlas-paper px-3 py-2 text-center min-w-[215px]">
+        <div
+          id="settle-preview-menu"
+          className="relative -translate-x-1/2 -translate-y-full -mt-7 atlas-paper px-3 py-2 text-center min-w-[215px]"
+        >
           <div className="text-[10px] uppercase tracking-widest text-[#7a644b] font-bold">
             Settle Until
           </div>
-          <div className="font-serif-atlas text-base font-bold text-[#23170e] mb-1.5">
+          <div
+            id="settle-target-date-label"
+            className="font-serif-atlas text-base font-bold text-[#23170e] mb-1.5"
+          >
             {targetInfo.seasonName} {targetInfo.year}
           </div>
-          <div className="flex items-center justify-center gap-1 mb-2">
+          <div
+            id="settle-step-controls"
+            className="flex items-center justify-center gap-1 mb-2"
+          >
             <button
+              id="settle-minus-year-button"
               type="button"
               disabled={playerAction.targetTick <= journeyTick}
               onClick={() =>
@@ -2731,6 +2747,7 @@ export default function PeregrinuGame() {
               -1y
             </button>
             <button
+              id="settle-minus-season-button"
               type="button"
               disabled={playerAction.targetTick <= journeyTick}
               onClick={() =>
@@ -2748,6 +2765,7 @@ export default function PeregrinuGame() {
               -
             </button>
             <button
+              id="settle-plus-season-button"
               type="button"
               disabled={playerAction.targetTick >= TOTAL_TICKS - 1}
               onClick={() =>
@@ -2765,6 +2783,7 @@ export default function PeregrinuGame() {
               +
             </button>
             <button
+              id="settle-plus-year-button"
               type="button"
               disabled={playerAction.targetTick >= TOTAL_TICKS - 1}
               onClick={() =>
@@ -2782,8 +2801,9 @@ export default function PeregrinuGame() {
               +1y
             </button>
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
+          <div id="settle-confirm-actions" className="grid grid-cols-2 gap-1.5">
             <button
+              id="settle-cancel-button"
               type="button"
               onClick={handleCancelSettle}
               className="atlas-btn py-1 px-2 text-[11px] font-bold uppercase cursor-pointer"
@@ -2791,6 +2811,7 @@ export default function PeregrinuGame() {
               Cancel
             </button>
             <button
+              id="settle-confirm-button"
               type="button"
               onClick={handleConfirmSettle}
               className="atlas-btn-primary py-1 px-2 text-[11px] font-bold uppercase flex items-center justify-center gap-1 cursor-pointer"
@@ -2808,8 +2829,9 @@ export default function PeregrinuGame() {
         !playerAction.moving;
       if (buttonsVisible) {
         radialMenuNode = (
-          <div className="relative pointer-events-none">
+          <div id="radial-action-menu" className="relative pointer-events-none">
             <button
+              id="wander-hud-button"
               type="button"
               disabled={!canWanderFromHere}
               onClick={handleEnterWanderMode}
@@ -2829,6 +2851,7 @@ export default function PeregrinuGame() {
             </button>
 
             <button
+              id="sail-hud-button"
               type="button"
               disabled={!canSailFromHere}
               onClick={handleEnterSailMode}
@@ -2848,6 +2871,7 @@ export default function PeregrinuGame() {
             </button>
 
             <button
+              id="settle-hud-button"
               type="button"
               disabled={!canSettleHere}
               onClick={handleEnterSettleMode}
@@ -2885,7 +2909,10 @@ export default function PeregrinuGame() {
   const ss = String(remainingSec % 60).padStart(2, "0");
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden select-none">
+    <main
+      id="peregrinu-game-root"
+      className="relative w-screen h-screen overflow-hidden select-none"
+    >
       <Globe3D
         meta={world.meta}
         slices={world.slices}
@@ -2963,10 +2990,19 @@ export default function PeregrinuGame() {
 
       {/* Top Gameplay HUD Bar */}
       {room && room.status === "playing" && startCity && destCity && (
-        <div className="pointer-events-none fixed top-3 inset-x-4 z-20 flex flex-wrap items-start justify-between gap-2">
-          <div className="pointer-events-auto flex flex-wrap items-center gap-3 atlas-paper px-3.5 py-2">
+        <div
+          id="top-hud-bar"
+          className="pointer-events-none fixed top-3 inset-x-4 z-20 flex flex-wrap items-start justify-between gap-2"
+        >
+          <div
+            id="mission-hud-card"
+            className="pointer-events-auto flex flex-wrap items-center gap-3 atlas-paper px-3.5 py-2"
+          >
             <div>
-              <div className="flex items-center gap-2 text-[10px] uppercase tracking-widest font-bold text-[#7a644b]">
+              <div
+                id="mission-meta-strip"
+                className="flex items-center gap-2 text-[10px] uppercase tracking-widest font-bold text-[#7a644b]"
+              >
                 <span className="text-[#8b261d]">
                   Round {room.currentRound}/{room.totalRounds}
                 </span>
@@ -2977,8 +3013,12 @@ export default function PeregrinuGame() {
                   Salon {room.code} ({lockedPlayersCount}/{room.players.length})
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-2 mt-0.5 text-sm">
+              <div
+                id="mission-route-strip"
+                className="flex flex-wrap items-center gap-2 mt-0.5 text-sm"
+              >
                 <button
+                  id="mission-start-city-button"
                   type="button"
                   onClick={() => handleSelectCity(startCity)}
                   className="font-serif-atlas font-bold text-[#2e5938] hover:underline cursor-pointer"
@@ -2987,6 +3027,7 @@ export default function PeregrinuGame() {
                 </button>
                 <span className="text-[#7a644b]">→</span>
                 <button
+                  id="mission-dest-city-button"
                   type="button"
                   onClick={() => handleSelectCity(destCity)}
                   className="font-serif-atlas font-bold text-[#8b261d] text-base hover:underline cursor-pointer"
@@ -2995,6 +3036,7 @@ export default function PeregrinuGame() {
                 </button>
                 {destKingdom && (
                   <button
+                    id="mission-dest-realm-button"
                     type="button"
                     onClick={() => handleSelectCountry(destKingdom.id)}
                     className="inline-flex items-center gap-1.5 text-xs bg-[#e6d6b0] border border-[#856b49] px-2 py-0.5 text-[#23170e] hover:border-[#23170e] cursor-pointer"
@@ -3016,8 +3058,12 @@ export default function PeregrinuGame() {
             </div>
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-3 atlas-paper px-3.5 py-2">
+          <div
+            id="round-status-hud-card"
+            className="pointer-events-auto flex items-center gap-3 atlas-paper px-3.5 py-2"
+          >
             <div
+              id="round-timer-display"
               className={`flex items-center gap-1.5 font-mono text-lg font-extrabold ${
                 remainingSec <= 30
                   ? "text-[#8b261d] animate-pulse"
@@ -3033,6 +3079,7 @@ export default function PeregrinuGame() {
             <div className="h-6 w-px bg-[#856b49]/50" />
 
             <button
+              id="current-realm-hud-button"
               type="button"
               onClick={() => handleSelectCountry(kingdomId)}
               className="text-left text-xs hover:underline cursor-pointer"
@@ -3061,6 +3108,7 @@ export default function PeregrinuGame() {
             <div className="h-6 w-px bg-[#856b49]/50" />
 
             <button
+              id="focus-traveler-top-hud-button"
               type="button"
               onClick={handleSelectPlayerAndRestore}
               className={`px-2.5 py-1 text-xs font-bold border cursor-pointer ${
@@ -3074,26 +3122,45 @@ export default function PeregrinuGame() {
             </button>
           </div>
 
-          <div className="pointer-events-auto flex flex-wrap items-center gap-2 atlas-paper px-3 py-2">
-            <div className="flex items-center gap-2.5 text-xs font-mono mr-1">
-              <span className="flex items-center gap-1 text-[#23170e]">
+          <div
+            id="journey-stats-hud-card"
+            className="pointer-events-auto flex flex-wrap items-center gap-2 atlas-paper px-3 py-2"
+          >
+            <div
+              id="journey-metrics-strip"
+              className="flex items-center gap-2.5 text-xs font-mono mr-1"
+            >
+              <span
+                id="journey-years-stat"
+                className="flex items-center gap-1 text-[#23170e]"
+              >
                 <Hourglass className="w-3.5 h-3.5 text-[#8b261d]" />
                 {yearsElapsed.toFixed(2)}y
               </span>
-              <span className="flex items-center gap-1 text-[#23170e]">
+              <span
+                id="journey-land-stat"
+                className="flex items-center gap-1 text-[#23170e]"
+              >
                 <Compass className="w-3.5 h-3.5 text-[#2e5938]" />
                 {Math.round(landKm).toLocaleString()}km
               </span>
-              <span className="flex items-center gap-1 text-[#23170e]">
+              <span
+                id="journey-sea-stat"
+                className="flex items-center gap-1 text-[#23170e]"
+              >
                 <Ship className="w-3.5 h-3.5 text-[#1f4b66]" />
                 {Math.round(seaKm).toLocaleString()}km
               </span>
-              <span className="text-sm font-extrabold text-[#8b261d] bg-[#e6d6b0] border border-[#6e5638] px-2 py-0.5">
+              <span
+                id="journey-score-badge"
+                className="text-sm font-extrabold text-[#8b261d] bg-[#e6d6b0] border border-[#6e5638] px-2 py-0.5"
+              >
                 {Math.round(totalPoints).toLocaleString()} pts
               </span>
             </div>
 
             <button
+              id="chronicle-hud-button"
               type="button"
               onClick={() => setShowLiveChronicle((v) => !v)}
               className={`px-2.5 py-1 text-xs font-bold flex items-center gap-1 border cursor-pointer ${
@@ -3109,6 +3176,7 @@ export default function PeregrinuGame() {
             {room.mode === "efficient" ? (
               <>
                 <button
+                  id="undo-hud-button"
                   type="button"
                   disabled={undoStack.length === 0 || lockedIn}
                   onClick={handleUndo}
@@ -3118,6 +3186,7 @@ export default function PeregrinuGame() {
                   <span>Undo</span>
                 </button>
                 <button
+                  id="reset-round-hud-button"
                   type="button"
                   disabled={lockedIn}
                   onClick={handleResetRound}
@@ -3128,13 +3197,17 @@ export default function PeregrinuGame() {
                 </button>
               </>
             ) : (
-              <span className="text-[10px] uppercase tracking-wider font-bold text-[#8b261d] bg-[#8b261d]/10 border border-[#8b261d]/50 px-2 py-1">
+              <span
+                id="no-undo-hud-badge"
+                className="text-[10px] uppercase tracking-wider font-bold text-[#8b261d] bg-[#8b261d]/10 border border-[#8b261d]/50 px-2 py-1"
+              >
                 No Undo
               </span>
             )}
 
             {(reachedDest || bestReachedPts !== null) && !lockedIn && (
               <button
+                id="seal-route-hud-button"
                 type="button"
                 onClick={() => {
                   setLockedIn(true);
@@ -3157,6 +3230,7 @@ export default function PeregrinuGame() {
             {/* Option to end & replay even an incomplete journey without waiting out the clock! */}
             {!reachedDest && bestReachedPts === null && !lockedIn && (
               <button
+                id="end-and-replay-hud-button"
                 type="button"
                 onClick={() => {
                   syncPhysicsToReact();
@@ -3176,7 +3250,10 @@ export default function PeregrinuGame() {
             )}
 
             {lockedIn && (
-              <span className="flex items-center gap-1 bg-[#2e5938]/15 border border-[#2e5938] text-[#2e5938] font-bold px-2.5 py-1 text-xs">
+              <span
+                id="route-sealed-hud-badge"
+                className="flex items-center gap-1 bg-[#2e5938]/15 border border-[#2e5938] text-[#2e5938] font-bold px-2.5 py-1 text-xs"
+              >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Sealed</span>
               </span>
@@ -3187,12 +3264,19 @@ export default function PeregrinuGame() {
 
       {/* Live Interactive Chronicle Drawer */}
       {room && room.status === "playing" && showLiveChronicle && (
-        <div className="pointer-events-auto fixed top-20 left-5 z-30 w-80 sm:w-92 atlas-paper p-4 max-h-96 flex flex-col">
-          <div className="flex items-center justify-between border-b border-[#856b49]/50 pb-2 mb-2">
+        <div
+          id="live-chronicle-drawer"
+          className="pointer-events-auto fixed top-20 left-5 z-30 w-80 sm:w-92 atlas-paper p-4 max-h-96 flex flex-col"
+        >
+          <div
+            id="live-chronicle-header"
+            className="flex items-center justify-between border-b border-[#856b49]/50 pb-2 mb-2"
+          >
             <h4 className="font-serif-atlas text-lg font-bold text-[#23170e]">
               Chronicle of Movements & Settlements
             </h4>
             <button
+              id="live-chronicle-close-button"
               type="button"
               onClick={() => setShowLiveChronicle(false)}
               className="atlas-btn p-1 cursor-pointer"
@@ -3200,10 +3284,15 @@ export default function PeregrinuGame() {
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 text-xs">
+          <div
+            id="live-chronicle-list"
+            className="flex-1 overflow-y-auto space-y-1.5 pr-1 text-xs"
+          >
             {normalizeChronicleEntries(chronicle, world.meta).map((entry, idx) => (
               <button
                 key={idx}
+                id={`live-chronicle-entry-${idx}`}
+                data-component="live-chronicle-entry"
                 type="button"
                 onClick={() => handleInspectChronicleEntry(entry, idx)}
                 className={`w-full text-left px-2.5 py-1.5 border transition cursor-pointer ${
@@ -3221,16 +3310,25 @@ export default function PeregrinuGame() {
 
       {/* Adventurer Telemetry */}
       {room && room.status === "playing" && room.mode === "adventurer" && (
-        <div className="pointer-events-none fixed bottom-32 left-16 z-20">
+        <div
+          id="adventurer-telemetry-hud"
+          className="pointer-events-none fixed bottom-32 left-16 z-20"
+        >
           {medium === "land" ? (
-            <div className="flex items-center gap-2 atlas-paper-subtle px-3 py-1.5 text-xs">
+            <div
+              id="adventurer-terrain-badge"
+              className="flex items-center gap-2 atlas-paper-subtle px-3 py-1.5 text-xs"
+            >
               <Mountain className="w-4 h-4 text-[#8b261d]" />
               <span>
                 Terrain: <strong>{curTerrainMult.toFixed(1)} pts/km</strong>
               </span>
             </div>
           ) : (
-            <div className="flex items-center gap-2 atlas-paper-subtle px-3 py-1.5 text-xs">
+            <div
+              id="adventurer-sea-badge"
+              className="flex items-center gap-2 atlas-paper-subtle px-3 py-1.5 text-xs"
+            >
               <Waves className="w-4 h-4 text-[#1f4b66]" />
               <span>
                 Sea: <strong>{seaCurrentInfo.ptsPerKm.toFixed(2)} pts/km</strong>{" "}
@@ -3245,16 +3343,26 @@ export default function PeregrinuGame() {
 
       {/* Toast */}
       {toastMsg && (
-        <div className="pointer-events-none fixed top-20 inset-x-0 z-40 flex justify-center px-4">
-          <div className="atlas-paper px-4 py-2 text-xs font-bold text-[#23170e]">
+        <div
+          id="toast-notification-container"
+          className="pointer-events-none fixed top-20 inset-x-0 z-40 flex justify-center px-4"
+        >
+          <div
+            id="toast-notification"
+            className="atlas-paper px-4 py-2 text-xs font-bold text-[#23170e]"
+          >
             {toastMsg}
           </div>
         </div>
       )}
 
       {/* Left-Side Camera Controls */}
-      <div className="pointer-events-auto fixed bottom-32 left-5 z-20 flex flex-col gap-1.5">
+      <div
+        id="map-controls-bar"
+        className="pointer-events-auto fixed bottom-32 left-5 z-20 flex flex-col gap-1.5"
+      >
         <button
+          id="zoom-in-hud-button"
           type="button"
           onClick={() =>
             setZoomSignal((z) => ({ seq: z.seq + 1, delta: -0.25 }))
@@ -3265,6 +3373,7 @@ export default function PeregrinuGame() {
           <Plus className="w-4 h-4" />
         </button>
         <button
+          id="zoom-out-hud-button"
           type="button"
           onClick={() =>
             setZoomSignal((z) => ({ seq: z.seq + 1, delta: 0.25 }))
@@ -3276,6 +3385,7 @@ export default function PeregrinuGame() {
         </button>
         {room && room.status === "playing" && (
           <button
+            id="focus-traveler-hud-button"
             type="button"
             onClick={handleSelectPlayerAndRestore}
             className={`w-9 h-9 border flex items-center justify-center cursor-pointer ${
@@ -3290,6 +3400,7 @@ export default function PeregrinuGame() {
         )}
         {room && (
           <button
+            id="exit-to-menu-hud-button"
             type="button"
             onClick={() => {
               setRoom(null);
@@ -3420,7 +3531,10 @@ export default function PeregrinuGame() {
         )}
 
       {/* Bottom Historical Timeline Bar */}
-      <div className="pointer-events-none fixed bottom-0 inset-x-0 z-20">
+      <div
+        id="timeline-bar-container"
+        className="pointer-events-none fixed bottom-0 inset-x-0 z-20"
+      >
         <TimelineBar
           meta={world.meta}
           displayedTick={displayedTick}

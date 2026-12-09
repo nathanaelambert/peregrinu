@@ -105,10 +105,19 @@ export default function LobbyOverlay({
   };
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center p-4 pb-32 overflow-y-auto">
-      <div className="pointer-events-auto w-full max-w-2xl atlas-paper p-6 sm:p-8">
+    <div
+      id="lobby-overlay"
+      className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center p-4 pb-32 overflow-y-auto"
+    >
+      <div
+        id="lobby-card"
+        className="pointer-events-auto w-full max-w-2xl atlas-paper p-6 sm:p-8"
+      >
         {/* Antique Atlas Cartouche Header */}
-        <div className="text-center border-b-2 border-double border-[#6e5638] pb-4 mb-5">
+        <div
+          id="lobby-header"
+          className="text-center border-b-2 border-double border-[#6e5638] pb-4 mb-5"
+        >
           <div className="text-[11px] uppercase tracking-[0.28em] text-[#7a644b] font-semibold">
             Orbis Terrarum · Anno Domini 1886–2019
           </div>
@@ -122,19 +131,26 @@ export default function LobbyOverlay({
         </div>
 
         {errorMsg && (
-          <div className="mb-4 bg-[#8b261d]/12 border border-[#8b261d] px-3.5 py-2 text-xs text-[#6e1710] font-semibold">
+          <div
+            id="lobby-error-banner"
+            className="mb-4 bg-[#8b261d]/12 border border-[#8b261d] px-3.5 py-2 text-xs text-[#6e1710] font-semibold"
+          >
             {errorMsg}
           </div>
         )}
 
         {!room ? (
-          <>
+          <div id="lobby-setup-panel">
             {/* Traveler Name */}
-            <div className="mb-4">
-              <label className="block text-[11px] font-bold uppercase tracking-widest text-[#574430] mb-1">
+            <div id="lobby-traveler-name-field" className="mb-4">
+              <label
+                htmlFor="lobby-traveler-name-input"
+                className="block text-[11px] font-bold uppercase tracking-widest text-[#574430] mb-1"
+              >
                 Traveler&apos;s Name
               </label>
               <input
+                id="lobby-traveler-name-input"
                 type="text"
                 maxLength={24}
                 value={playerName}
@@ -145,7 +161,7 @@ export default function LobbyOverlay({
             </div>
 
             {/* Game Modes */}
-            <div className="mb-5">
+            <div id="lobby-mode-selector" className="mb-5">
               <label className="block text-[11px] font-bold uppercase tracking-widest text-[#574430] mb-1.5">
                 Expedition Rubric
               </label>
@@ -155,6 +171,8 @@ export default function LobbyOverlay({
                   return (
                     <button
                       key={mc.id}
+                      id={`lobby-mode-card-${mc.id}`}
+                      data-component="lobby-mode-card"
                       type="button"
                       onClick={() => onSelectMode(mc.id)}
                       className={`text-left p-3 border transition cursor-pointer ${
@@ -182,8 +200,12 @@ export default function LobbyOverlay({
             </div>
 
             {/* Launch Solo or Host Room */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+            <div
+              id="lobby-launch-actions"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4"
+            >
               <button
+                id="lobby-start-solo-button"
                 disabled={busy}
                 onClick={onStartSolo}
                 className="atlas-btn-primary py-2.5 px-4 text-sm font-serif-atlas font-bold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
@@ -193,6 +215,7 @@ export default function LobbyOverlay({
               </button>
 
               <button
+                id="lobby-host-room-button"
                 disabled={busy}
                 onClick={onCreateRoom}
                 className="atlas-btn py-2.5 px-4 text-sm font-serif-atlas font-bold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
@@ -203,11 +226,15 @@ export default function LobbyOverlay({
             </div>
 
             {/* Join Room by Code */}
-            <div className="bg-[#e8d9b6]/70 border border-[#856b49] p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <div
+              id="lobby-join-room-bar"
+              className="bg-[#e8d9b6]/70 border border-[#856b49] p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+            >
               <div className="text-xs text-[#3d2c19] font-semibold shrink-0">
                 Join by Dispatch Code:
               </div>
               <input
+                id="lobby-join-code-input"
                 type="text"
                 maxLength={8}
                 value={joinCode}
@@ -216,6 +243,7 @@ export default function LobbyOverlay({
                 className="flex-1 bg-[#faf5e8] border border-[#6e5638] focus:border-[#1f4b66] focus:outline-none px-3 py-1.5 text-sm font-mono tracking-widest uppercase text-center sm:text-left text-[#23170e]"
               />
               <button
+                id="lobby-enter-room-button"
                 disabled={busy || joinCode.trim().length < 4}
                 onClick={() => onJoinRoom(joinCode)}
                 className="atlas-btn-maritime px-4 py-1.5 text-xs font-bold uppercase tracking-wider cursor-pointer disabled:opacity-40"
@@ -224,7 +252,10 @@ export default function LobbyOverlay({
               </button>
             </div>
 
-            <div className="mt-4 text-xs text-[#574430] leading-relaxed border-t border-[#856b49]/50 pt-3">
+            <div
+              id="lobby-rules-summary"
+              className="mt-4 text-xs text-[#574430] leading-relaxed border-t border-[#856b49]/50 pt-3"
+            >
               <strong className="text-[#23170e]">Laws of Passage:</strong>{" "}
               Movement is strictly confined within the borders of your current
               sovereign realm. Drive your <strong>Stagecoach</strong> with{" "}
@@ -238,21 +269,28 @@ export default function LobbyOverlay({
               </strong>{" "}
               until treaties or revolutions redraw the borders around you.
             </div>
-          </>
+          </div>
         ) : (
           /* Multiplayer Room Lobby */
-          <div>
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#e6d6b0] border border-[#6e5638] p-4 mb-4">
+          <div id="lobby-room-panel">
+            <div
+              id="lobby-room-code-banner"
+              className="flex flex-wrap items-center justify-between gap-3 bg-[#e6d6b0] border border-[#6e5638] p-4 mb-4"
+            >
               <div>
                 <div className="text-[10px] uppercase tracking-widest text-[#574430] font-bold">
                   Salon Dispatch Code ({room.players.length} / 20 Travelers)
                 </div>
-                <div className="font-mono text-3xl font-bold tracking-[0.22em] text-[#8b261d] mt-0.5">
+                <div
+                  id="lobby-room-code-value"
+                  className="font-mono text-3xl font-bold tracking-[0.22em] text-[#8b261d] mt-0.5"
+                >
                   {room.code}
                 </div>
               </div>
               <div className="flex items-center gap-2">
                 <button
+                  id="lobby-copy-code-button"
                   onClick={copyCode}
                   className="atlas-btn px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
@@ -264,6 +302,7 @@ export default function LobbyOverlay({
                   <span>{copiedCode ? "Copied" : "Copy Code"}</span>
                 </button>
                 <button
+                  id="lobby-copy-invite-link-button"
                   onClick={copyInviteLink}
                   className="atlas-btn-maritime px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
@@ -277,7 +316,7 @@ export default function LobbyOverlay({
               </div>
             </div>
 
-            <div className="mb-4">
+            <div id="lobby-room-mode-selector" className="mb-4">
               <div className="text-[11px] font-bold uppercase tracking-widest text-[#574430] mb-1.5">
                 Expedition Mode {isHost ? "(Select)" : "(Chosen by Host)"}
               </div>
@@ -287,6 +326,8 @@ export default function LobbyOverlay({
                   return (
                     <button
                       key={mc.id}
+                      id={`lobby-room-mode-card-${mc.id}`}
+                      data-component="lobby-room-mode-card"
                       disabled={!isHost}
                       onClick={() => onSelectMode(mc.id)}
                       className={`p-2.5 border text-left ${
@@ -308,14 +349,19 @@ export default function LobbyOverlay({
               </div>
             </div>
 
-            <div className="mb-5">
+            <div id="lobby-room-players-section" className="mb-5">
               <div className="text-[11px] font-bold uppercase tracking-widest text-[#574430] mb-1.5">
                 Assembled Travelers
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto pr-1">
+              <div
+                id="lobby-room-players-list"
+                className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto pr-1"
+              >
                 {room.players.map((p) => (
                   <div
                     key={p.id}
+                    id={`lobby-room-player-${p.id}`}
+                    data-component="lobby-room-player"
                     className="flex items-center gap-2 bg-[#faf5e8] border border-[#856b49] px-2.5 py-1.5 text-xs"
                   >
                     <span
@@ -338,8 +384,12 @@ export default function LobbyOverlay({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3">
+            <div
+              id="lobby-room-footer-actions"
+              className="flex items-center justify-between gap-3"
+            >
               <button
+                id="lobby-leave-room-button"
                 onClick={onLeaveRoom}
                 className="atlas-btn px-4 py-2 text-xs font-bold uppercase tracking-wider cursor-pointer"
               >
@@ -348,6 +398,7 @@ export default function LobbyOverlay({
 
               {isHost ? (
                 <button
+                  id="lobby-start-match-button"
                   disabled={busy}
                   onClick={onHostStartMatch}
                   className="flex-1 atlas-btn-primary py-2.5 px-5 text-sm font-serif-atlas font-bold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
@@ -359,7 +410,10 @@ export default function LobbyOverlay({
                   </span>
                 </button>
               ) : (
-                <div className="flex-1 text-center text-xs italic text-[#574430] bg-[#e6d6b0]/60 border border-[#856b49] py-2.5 px-4">
+                <div
+                  id="lobby-awaiting-host-banner"
+                  className="flex-1 text-center text-xs italic text-[#574430] bg-[#e6d6b0]/60 border border-[#856b49] py-2.5 px-4"
+                >
                   Awaiting host&apos;s signal to commence Round I...
                 </div>
               )}

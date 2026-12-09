@@ -2765,23 +2765,30 @@ export default function Globe3D({
   }, [meta, startCityId, showStartPin, destCityId]);
 
   return (
-    <div className="absolute inset-0 w-full h-full">
-      <div className="pointer-events-none fixed inset-2 z-10 border-2 border-[#6e5638]/65 shadow-[inset_0_0_0_3px_rgba(246,238,217,0.6),inset_0_0_0_4px_rgba(110,86,56,0.45)]" />
+    <div id="globe-viewport" className="absolute inset-0 w-full h-full">
       <div
+        id="globe-frame-border"
+        className="pointer-events-none fixed inset-2 z-10 border-2 border-[#6e5638]/65 shadow-[inset_0_0_0_3px_rgba(246,238,217,0.6),inset_0_0_0_4px_rgba(110,86,56,0.45)]"
+      />
+      <div
+        id="globe-webgl-container"
         ref={webglContainerRef}
         className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing touch-none"
       />
       <canvas
+        id="globe-overlay-canvas"
         ref={overlayCanvasRef}
         className="pointer-events-none absolute inset-0 w-full h-full z-10"
       />
       <div
+        id="globe-hover-tooltip"
         ref={tooltipDivRef}
         className="pointer-events-none fixed top-0 left-0 z-50 atlas-paper-subtle px-2.5 py-1 text-xs font-serif-atlas font-semibold text-[#23170e] border border-[#6e5638] shadow-md whitespace-nowrap transition-opacity duration-75"
         style={{ opacity: 0 }}
       />
       {radialMenuContent && (
         <div
+          id="globe-radial-anchor"
           ref={radialDivRef}
           className="fixed top-0 left-0 z-20 transition-opacity duration-75"
           style={{ opacity: 0, pointerEvents: "none" }}

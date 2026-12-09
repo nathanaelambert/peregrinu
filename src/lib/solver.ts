@@ -529,6 +529,8 @@ export class SpaceTimeSolver {
   private meta: WorldMetaData;
   private nav: TerrainNavData;
   private slices: TerritorySlice[];
+  private slicesByKingdom: Map<string, TerritorySlice[]>;
+  private chordClearCache: Map<string, boolean> = new Map();
   private seaRouter: MaritimeRouter;
   private allEpochTicks: number[];
   private spatialLandCandidates: { to: number; distKm: number }[][];
@@ -542,6 +544,16 @@ export class SpaceTimeSolver {
     this.meta = meta;
     this.nav = nav;
     this.slices = slices;
+    this.slicesByKingdom = new Map();
+    for (let i = 0; i < slices.length; i++) {
+      const s = slices[i];
+      let arr = this.slicesByKingdom.get(s.kingdomId);
+      if (!arr) {
+        arr = [];
+        this.slicesByKingdom.set(s.kingdomId, arr);
+      }
+      arr.push(s);
+    }
     this.seaRouter = new MaritimeRouter(nav, lands);
 
     const tickSet = new Set<number>([0]);
@@ -577,15 +589,24 @@ export class SpaceTimeSolver {
     kingdomId: string
   ): boolean {
     if (this.slices.length === 0) return true;
+    const kSlices = this.slicesByKingdom.get(kingdomId);
+    if (!kSlices || kSlices.length === 0) return false;
+
+    const a = u.id < v.id ? u.id : v.id;
+    const b = u.id < v.id ? v.id : u.id;
+    const cacheKey = `${a}:${b}:${kingdomId}:${tick}`;
+    const cached = this.chordClearCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
     const samples = [0.2, 0.4, 0.6, 0.8];
+    let result = true;
     for (const f of samples) {
       const lat = u.lat + (v.lat - u.lat) * f;
       const lng = u.lng + (v.lng - u.lng) * f;
       let ok = false;
-      for (let i = 0; i < this.slices.length; i++) {
-        const s = this.slices[i];
+      for (let i = 0; i < kSlices.length; i++) {
+        const s = kSlices[i];
         if (
-          s.kingdomId === kingdomId &&
           tick >= s.startTick &&
           tick <= s.endTick &&
           pointInSlice(lng, lat, s)
@@ -594,9 +615,16 @@ export class SpaceTimeSolver {
           break;
         }
       }
-      if (!ok) return false;
+      if (!ok) {
+        result = false;
+        break;
+      }
     }
-    return true;
+    if (this.chordClearCache.size > 200000) {
+      this.chordClearCache.clear();
+    }
+    this.chordClearCache.set(cacheKey, result);
+    return result;
   }
 
   private computeLandEdgeCost(

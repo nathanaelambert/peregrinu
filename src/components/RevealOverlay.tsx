@@ -89,9 +89,18 @@ export default function RevealOverlay({
     const winner = standings[0];
 
     return (
-      <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center p-4">
-        <div className="pointer-events-auto w-full max-w-2xl atlas-paper p-6 sm:p-8">
-          <div className="text-center border-b-2 border-double border-[#6e5638] pb-4 mb-5">
+      <div
+        id="final-standings-overlay"
+        className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center p-4"
+      >
+        <div
+          id="final-standings-card"
+          className="pointer-events-auto w-full max-w-2xl atlas-paper p-6 sm:p-8"
+        >
+          <div
+            id="final-standings-header"
+            className="text-center border-b-2 border-double border-[#6e5638] pb-4 mb-5"
+          >
             <div className="inline-flex items-center justify-center w-12 h-12 border border-[#8b261d] bg-[#8b261d]/10 mb-2">
               <Trophy className="w-6 h-6 text-[#8b261d]" />
             </div>
@@ -111,10 +120,15 @@ export default function RevealOverlay({
             )}
           </div>
 
-          <div className="space-y-2 max-h-64 overflow-y-auto mb-6 pr-1">
+          <div
+            id="final-standings-list"
+            className="space-y-2 max-h-64 overflow-y-auto mb-6 pr-1"
+          >
             {standings.map((p, idx) => (
               <div
                 key={p.id}
+                id={`final-standings-player-${p.id}`}
+                data-component="final-standings-player"
                 className={`flex items-center justify-between px-4 py-2.5 border ${
                   idx === 0
                     ? "bg-[#e3d0a4] border-2 border-[#8b261d]"
@@ -148,8 +162,12 @@ export default function RevealOverlay({
             ))}
           </div>
 
-          <div className="flex items-center justify-between gap-3">
+          <div
+            id="final-standings-actions"
+            className="flex items-center justify-between gap-3"
+          >
             <button
+              id="final-exit-menu-button"
               onClick={onExitToMenu}
               className="atlas-btn px-4 py-2 text-xs font-bold uppercase tracking-wider cursor-pointer"
             >
@@ -157,6 +175,7 @@ export default function RevealOverlay({
             </button>
             {isHost && (
               <button
+                id="final-rematch-button"
                 onClick={onRematch}
                 className="atlas-btn-primary px-5 py-2.5 text-sm font-serif-atlas font-bold uppercase tracking-wider flex items-center gap-2 cursor-pointer"
               >
@@ -181,9 +200,15 @@ export default function RevealOverlay({
         )
       : "";
     return (
-      <div className="pointer-events-none fixed inset-x-0 top-4 z-30 flex justify-center px-4">
-        <div className="pointer-events-auto atlas-paper px-4 py-2 flex items-center gap-4 shadow-md">
-          <div>
+      <div
+        id="replay-hud-bar"
+        className="pointer-events-none fixed inset-x-0 top-4 z-30 flex justify-center px-4"
+      >
+        <div
+          id="replay-hud-panel"
+          className="pointer-events-auto atlas-paper px-4 py-2 flex items-center gap-4 shadow-md"
+        >
+          <div id="replay-hud-route-title">
             <div className="text-[10px] uppercase tracking-[0.18em] text-[#8b261d] font-bold">
               Round {room.currentRound} · Expedition Replay
             </div>
@@ -192,12 +217,18 @@ export default function RevealOverlay({
             </div>
           </div>
           <div className="h-7 w-px bg-[#856b49]/50" />
-          <div className="flex items-center gap-2 text-xs">
-            <span className="font-mono font-bold text-[#23170e] bg-[#e6d6b0] border border-[#856b49] px-2 py-0.5">
+          <div id="replay-hud-status" className="flex items-center gap-2 text-xs">
+            <span
+              id="replay-hud-date-badge"
+              className="font-mono font-bold text-[#23170e] bg-[#e6d6b0] border border-[#856b49] px-2 py-0.5"
+            >
               {replayDate.seasonName} {replayDate.year}
             </span>
             {replayRealmName && (
-              <span className="inline-flex items-center gap-1.5 font-semibold text-[#23170e]">
+              <span
+                id="replay-hud-realm-badge"
+                className="inline-flex items-center gap-1.5 font-semibold text-[#23170e]"
+              >
                 <span
                   className="w-2.5 h-2.5 border border-[#23170e] shrink-0"
                   style={{
@@ -212,6 +243,7 @@ export default function RevealOverlay({
             )}
           </div>
           <button
+            id="replay-return-to-ledger-button"
             onClick={onSkipCinematic}
             className="atlas-btn px-2.5 py-1 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
@@ -271,8 +303,14 @@ export default function RevealOverlay({
   return (
     <>
       {/* Left Sheet: Round Leaderboard & Per-Row Play Buttons */}
-      <div className="pointer-events-auto fixed top-20 left-5 z-30 w-80 sm:w-96 atlas-paper p-4 max-h-[calc(100vh-13rem)] flex flex-col">
-        <div className="border-b border-[#856b49]/50 pb-2 mb-2.5">
+      <div
+        id="reveal-ledger-panel"
+        className="pointer-events-auto fixed top-20 left-5 z-30 w-80 sm:w-96 atlas-paper p-4 max-h-[calc(100vh-13rem)] flex flex-col"
+      >
+        <div
+          id="reveal-ledger-header"
+          className="border-b border-[#856b49]/50 pb-2 mb-2.5"
+        >
           <div className="text-[10px] uppercase tracking-widest text-[#8b261d] font-bold">
             Round {room.currentRound} of {room.totalRounds} Ledger
           </div>
@@ -281,7 +319,10 @@ export default function RevealOverlay({
           </h3>
         </div>
 
-        <div className="flex items-center gap-1.5 text-[11px] text-[#3d2c19] bg-[#e6d6b0]/70 border border-[#856b49]/60 px-2.5 py-1.5 mb-2.5">
+        <div
+          id="reveal-ledger-hint"
+          className="flex items-center gap-1.5 text-[11px] text-[#3d2c19] bg-[#e6d6b0]/70 border border-[#856b49]/60 px-2.5 py-1.5 mb-2.5"
+        >
           <MousePointerClick className="w-3.5 h-3.5 shrink-0 text-[#8b261d]" />
           <span>
             Click any row to inspect, or press Play to replay its journey on the
@@ -291,6 +332,7 @@ export default function RevealOverlay({
 
         {/* Optimal Benchmark Row with Play Button Inside */}
         <div
+          id="reveal-optimal-route-row"
           onClick={() => onSelectPath("best")}
           role="button"
           tabIndex={0}
@@ -305,6 +347,7 @@ export default function RevealOverlay({
         >
           <div className="flex items-center gap-2 min-w-0">
             <button
+              id="reveal-optimal-play-button"
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
@@ -330,7 +373,10 @@ export default function RevealOverlay({
         </div>
 
         {/* Player Submissions — Every Player (Even Incomplete) Has a Play Button Inside! */}
-        <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 mb-3">
+        <div
+          id="reveal-submissions-list"
+          className="flex-1 overflow-y-auto space-y-1.5 pr-1 mb-3"
+        >
           {sortedSubs.map((sub, idx) => {
             const isMe = sub.playerId === playerId;
             const lineColor = isMe ? "#1f4b66" : sub.playerColor;
@@ -339,6 +385,8 @@ export default function RevealOverlay({
             return (
               <div
                 key={sub.playerId}
+                id={`reveal-submission-row-${sub.playerId}`}
+                data-component="reveal-submission-row"
                 onClick={() => onSelectPath(sub.playerId)}
                 role="button"
                 tabIndex={0}
@@ -354,6 +402,8 @@ export default function RevealOverlay({
               >
                 <div className="flex items-center gap-1.5 min-w-0">
                   <button
+                    id={`reveal-submission-play-button-${sub.playerId}`}
+                    data-component="reveal-submission-play-button"
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
@@ -391,6 +441,7 @@ export default function RevealOverlay({
         </div>
 
         <button
+          id="reveal-next-round-button"
           onClick={onNextRound}
           className="w-full atlas-btn-primary py-2.5 px-4 text-xs sm:text-sm font-serif-atlas font-bold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
         >
@@ -406,8 +457,14 @@ export default function RevealOverlay({
       </div>
 
       {/* Right Sheet: Selected Trajectory Metrics & Interactive Chronicle */}
-      <div className="pointer-events-auto fixed top-20 right-5 z-30 w-80 sm:w-96 atlas-paper p-4 max-h-[calc(100vh-13rem)] flex flex-col">
-        <div className="flex items-center justify-between gap-2 border-b border-[#856b49]/50 pb-2 mb-3">
+      <div
+        id="reveal-record-panel"
+        className="pointer-events-auto fixed top-20 right-5 z-30 w-80 sm:w-96 atlas-paper p-4 max-h-[calc(100vh-13rem)] flex flex-col"
+      >
+        <div
+          id="reveal-record-header"
+          className="flex items-center justify-between gap-2 border-b border-[#856b49]/50 pb-2 mb-3"
+        >
           <div className="flex items-center gap-2.5 min-w-0">
             <span
               className="w-3.5 h-3.5 border border-[#23170e] shrink-0"
@@ -423,6 +480,7 @@ export default function RevealOverlay({
             </div>
           </div>
           <button
+            id="reveal-record-play-button"
             type="button"
             onClick={() =>
               onReplayPath(inspectedPlayerSub ? inspectedPlayerSub.playerId : "best")
@@ -434,8 +492,11 @@ export default function RevealOverlay({
           </button>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 mb-2.5">
-          <div className="bg-[#faf5e8] border border-[#856b49] p-2 text-center">
+        <div id="reveal-record-metrics" className="grid grid-cols-3 gap-2 mb-2.5">
+          <div
+            id="reveal-record-years-metric"
+            className="bg-[#faf5e8] border border-[#856b49] p-2 text-center"
+          >
             <Hourglass className="w-3.5 h-3.5 text-[#8b261d] mx-auto mb-0.5" />
             <div className="font-mono text-xs font-bold text-[#23170e]">
               {detailYears} yr
@@ -444,14 +505,20 @@ export default function RevealOverlay({
               {Math.round(detailYears * 1000).toLocaleString()} pts
             </div>
           </div>
-          <div className="bg-[#faf5e8] border border-[#856b49] p-2 text-center">
+          <div
+            id="reveal-record-land-metric"
+            className="bg-[#faf5e8] border border-[#856b49] p-2 text-center"
+          >
             <Compass className="w-3.5 h-3.5 text-[#2e5938] mx-auto mb-0.5" />
             <div className="font-mono text-xs font-bold text-[#23170e]">
               {detailLand.toLocaleString()} km
             </div>
             <div className="text-[10px] text-[#574430]">Overland</div>
           </div>
-          <div className="bg-[#faf5e8] border border-[#856b49] p-2 text-center">
+          <div
+            id="reveal-record-sea-metric"
+            className="bg-[#faf5e8] border border-[#856b49] p-2 text-center"
+          >
             <Ship className="w-3.5 h-3.5 text-[#1f4b66] mx-auto mb-0.5" />
             <div className="font-mono text-xs font-bold text-[#23170e]">
               {detailSea.toLocaleString()} km
@@ -460,7 +527,10 @@ export default function RevealOverlay({
           </div>
         </div>
 
-        <div className="flex items-center justify-between bg-[#e6d6b0] border border-[#6e5638] px-3 py-1.5 mb-3 text-xs">
+        <div
+          id="reveal-record-total-score"
+          className="flex items-center justify-between bg-[#e6d6b0] border border-[#6e5638] px-3 py-1.5 mb-3 text-xs"
+        >
           <span className="flex items-center gap-1.5 font-bold text-[#23170e]">
             <Award className="w-4 h-4 text-[#8b261d]" />
             Total Round Score
@@ -476,7 +546,10 @@ export default function RevealOverlay({
             click any entry
           </span>
         </div>
-        <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 text-xs">
+        <div
+          id="reveal-chronicle-list"
+          className="flex-1 overflow-y-auto space-y-1.5 pr-1 text-xs"
+        >
           {rawChronicle.length === 0 ? (
             <div className="text-[#574430] italic">No movements recorded.</div>
           ) : (
@@ -485,6 +558,8 @@ export default function RevealOverlay({
               return (
                 <button
                   key={idx}
+                  id={`reveal-chronicle-entry-${idx}`}
+                  data-component="reveal-chronicle-entry"
                   type="button"
                   onClick={() => onClickChronicleEntry(entry, idx)}
                   className={`w-full text-left px-2.5 py-2 border transition cursor-pointer leading-snug ${

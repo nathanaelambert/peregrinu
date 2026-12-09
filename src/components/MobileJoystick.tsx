@@ -216,10 +216,17 @@ export default function MobileJoystick({
   };
 
   return (
-    <div className="pointer-events-auto fixed bottom-[4.4rem] left-1/2 -translate-x-1/2 z-30 select-none touch-none flex flex-col items-center">
-      <div className="atlas-paper px-3 pt-2 pb-1.5 flex flex-col items-center shadow-lg">
+    <div
+      id="compass-helm-joystick"
+      className="pointer-events-auto fixed bottom-[4.4rem] left-1/2 -translate-x-1/2 z-30 select-none touch-none flex flex-col items-center"
+    >
+      <div
+        id="compass-helm-panel"
+        className="atlas-paper px-3 pt-2 pb-1.5 flex flex-col items-center shadow-lg"
+      >
         {/* Circular 180-Heading Brass & Parchment Compass Dial */}
         <div
+          id="compass-helm-dial"
           ref={baseRef}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -239,6 +246,7 @@ export default function MobileJoystick({
         >
           {/* Fine 180-heading compass graduation ring SVG */}
           <svg
+            id="compass-helm-graduation-ring"
             viewBox="0 0 100 100"
             className="absolute inset-0 w-full h-full pointer-events-none"
           >
@@ -293,6 +301,7 @@ export default function MobileJoystick({
 
           {/* Rotating 180-heading brass indicator needle */}
           <div
+            id="compass-helm-needle"
             ref={needleRef}
             className="absolute inset-0 pointer-events-none flex justify-center"
             style={{ transform: "rotate(0deg)" }}
@@ -301,10 +310,14 @@ export default function MobileJoystick({
           </div>
 
           {/* Center Pivot */}
-          <div className="w-2.5 h-2.5 rounded-full bg-[#59432a] pointer-events-none" />
+          <div
+            id="compass-helm-pivot"
+            className="w-2.5 h-2.5 rounded-full bg-[#59432a] pointer-events-none"
+          />
 
           {/* Pushable Crimson & Brass Helm Knob */}
           <div
+            id="compass-helm-knob"
             ref={knobRef}
             className="absolute w-8 h-8 rounded-full bg-[#8b261d] border-2 border-[#f6eed9] shadow-md pointer-events-none flex items-center justify-center"
             style={{ transform: "translate3d(0px, 0px, 0)" }}
@@ -314,10 +327,17 @@ export default function MobileJoystick({
         </div>
 
         {/* Heading Readout & Key Hint */}
-        <div className="mt-1 flex items-center gap-2 text-[10px] font-mono text-[#574430]">
+        <div
+          id="compass-helm-readout"
+          className="mt-1 flex items-center gap-2 text-[10px] font-mono text-[#574430]"
+        >
           <span>
             HDG{" "}
-            <strong ref={readoutRef} className="text-[#23170e]">
+            <strong
+              id="compass-helm-heading-value"
+              ref={readoutRef}
+              className="text-[#23170e]"
+            >
               000°
             </strong>
           </span>

@@ -177,6 +177,8 @@ export class MaritimeRouter {
       parent: Int32Array;
     }
   > = new Map();
+  private harborWaterCache: Map<string, [number, number]> = new Map();
+  private directWaterClearCache: Map<string, boolean> = new Map();
 
   constructor(nav: TerrainNavData, lands: PhysicalLandPolygon[] = []) {
     this.nav = nav;
@@ -302,21 +304,31 @@ export class MaritimeRouter {
     port: HistoricalCity,
     tick = 120
   ): [number, number] {
+    const eraKey = `${port.id}:${tick < 114 ? 0 : 1}`;
+    const cached = this.harborWaterCache.get(eraKey);
+    if (cached) return cached;
+
+    let pt: [number, number];
     const h = this.nav.portHarbors?.[String(port.id)];
     if (
       h &&
       h.length === 2 &&
       (this.lands.length === 0 || !isPointInAnyLand(h[1], h[0], tick, this.lands))
     ) {
-      return [h[0], h[1]];
+      pt = [h[0], h[1]];
+    } else {
+      const links = this.nav.portLinks[String(port.id)];
+      if (links && links.length > 0) {
+        const [snLng, snLat] = this.nav.seaNodes[links[0][0]];
+        pt = [snLat, snLng];
+      } else if (h && h.length === 2) {
+        pt = [h[0], h[1]];
+      } else {
+        pt = [port.lat, port.lng];
+      }
     }
-    const links = this.nav.portLinks[String(port.id)];
-    if (links && links.length > 0) {
-      const [snLng, snLat] = this.nav.seaNodes[links[0][0]];
-      return [snLat, snLng];
-    }
-    if (h && h.length === 2) return [h[0], h[1]];
-    return [port.lat, port.lng];
+    this.harborWaterCache.set(eraKey, pt);
+    return pt;
   }
 
   public computeCostOnly(
@@ -361,9 +373,17 @@ export class MaritimeRouter {
       toPort.lng
     );
     if (directKm < 180 && this.lands.length > 0) {
-      const hA = this.getHarborWaterPoint(fromPort);
-      const hB = this.getHarborWaterPoint(toPort);
-      if (isWaterSegmentClear(hA[0], hA[1], hB[0], hB[1], tick, this.lands)) {
+      const hA = this.getHarborWaterPoint(fromPort, tick);
+      const hB = this.getHarborWaterPoint(toPort, tick);
+      const a = fromPort.id < toPort.id ? fromPort.id : toPort.id;
+      const b = fromPort.id < toPort.id ? toPort.id : fromPort.id;
+      const clearKey = `${a}:${b}:${tick < 114 ? 0 : 1}`;
+      let waterClear = this.directWaterClearCache.get(clearKey);
+      if (waterClear === undefined) {
+        waterClear = isWaterSegmentClear(hA[0], hA[1], hB[0], hB[1], tick, this.lands);
+        this.directWaterClearCache.set(clearKey, waterClear);
+      }
+      if (waterClear) {
         const brg = initialBearingRad(hA[0], hA[1], hB[0], hB[1]);
         const directPts =
           directKm *
