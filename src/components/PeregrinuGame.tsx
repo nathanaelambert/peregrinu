@@ -11,18 +11,14 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
-  Compass,
-  Crosshair,
   Flag,
-  Home,
-  Hourglass,
   LogOut,
   Map as MapIcon,
   Minus,
   Mountain,
+  Play,
   Plus,
   RotateCcw,
-  Ship,
   Timer,
   Undo2,
   Waves,
@@ -37,7 +33,12 @@ import Globe3D, {
   RenderedPathLine,
 } from "./Globe3D";
 import LobbyOverlay from "./LobbyOverlay";
-import MobileJoystick, { HelmVector } from "./MobileJoystick";
+import MainController, {
+  ControllerPlayerMode,
+  HelmVector,
+  ReplayPlaybackState,
+  RevealSlotInfo,
+} from "./MainController";
 import RevealOverlay from "./RevealOverlay";
 import { normalizeChronicleEntries } from "@/lib/chronicleFormat";
 import { loadClientWorld, LoadedClientWorld } from "@/lib/clientDataLoader";
@@ -65,17 +66,10 @@ import {
 } from "@/lib/types";
 import { SettleEventCandidate, WorldModel } from "@/lib/worldModel";
 
-type ActiveSelection =
-  | { kind: "player" }
+type InspectSelection =
   | { kind: "city"; cityId: number }
   | { kind: "country"; polityId: number }
   | { kind: "none" };
-
-type SavedPlayerAction =
-  | { mode: "menu" }
-  | { mode: "wander"; moving: boolean }
-  | { mode: "sail"; moving: boolean }
-  | { mode: "settle"; targetEvent: SettleEventCandidate | null };
 
 interface JourneySnapshot {
   jdn: number;
@@ -90,6 +84,9 @@ interface JourneySnapshot {
   daysElapsed: number;
   landKm: number;
   seaKm: number;
+  wanderPoints: number;
+  sailPoints: number;
+  settlePoints: number;
   totalPoints: number;
   trail: CompactPathPoint[];
   summarySteps: string[];
@@ -190,16 +187,18 @@ export default function PeregrinuGame() {
   const [polityId, setPolityId] = useState<number>(0);
   const [currentCityId, setCurrentCityId] = useState<number | null>(null);
 
-  const [selection, setSelection] = useState<ActiveSelection>({
+  const [selection, setSelection] = useState<InspectSelection>({
     kind: "none",
   });
-  const [playerAction, setPlayerAction] = useState<SavedPlayerAction>({
-    mode: "menu",
-  });
+  const [playerMode, setPlayerMode] = useState<ControllerPlayerMode>("wander");
+  const [isHoveringSettle, setIsHoveringSettle] = useState<boolean>(false);
 
   const [daysElapsed, setDaysElapsed] = useState<number>(0);
   const [landKm, setLandKm] = useState<number>(0);
   const [seaKm, setSeaKm] = useState<number>(0);
+  const [wanderPoints, setWanderPoints] = useState<number>(0);
+  const [sailPoints, setSailPoints] = useState<number>(0);
+  const [settlePoints, setSettlePoints] = useState<number>(0);
   const [totalPoints, setTotalPoints] = useState<number>(0);
   const [trail, setTrail] = useState<CompactPathPoint[]>([]);
   const [summarySteps, setSummarySteps] = useState<string[]>([]);
@@ -230,7 +229,13 @@ export default function PeregrinuGame() {
   }>({ ptsPerKm: 0.1, currentName: "" });
 
   // Universal Route Replay + Floating Globe Chronicle Events
-  const [isCinematicPlaying, setIsCinematicPlaying] = useState<boolean>(false);
+  const [replayPlaybackState, setReplayPlaybackState] =
+    useState<ReplayPlaybackState>("idle");
+  const [isInitialOptimalIntro, setIsInitialOptimalIntro] =
+    useState<boolean>(false);
+  const isReplayActive = replayPlaybackState !== "idle";
+  const replayPausedRef = useRef<boolean>(false);
+  replayPausedRef.current = replayPlaybackState === "paused";
   const [replayRunSeq, setReplayRunSeq] = useState<number>(0);
   const [replayingPathId, setReplayingPathId] = useState<string | null>("best");
   const [replayingPathLabel, setReplayingPathLabel] = useState<string>(
@@ -263,6 +268,9 @@ export default function PeregrinuGame() {
     bearingRad: 0,
     landKm: 0,
     seaKm: 0,
+    wanderPoints: 0,
+    sailPoints: 0,
+    settlePoints: 0,
     totalPoints: 0,
     currentCityId: null as number | null,
     trail: [] as CompactPathPoint[],
@@ -336,38 +344,31 @@ export default function PeregrinuGame() {
     }
   };
 
-  const isPlayerEffectivelySelected = useMemo(() => {
-    if (!room || room.status !== "playing") return false;
-    if (selection.kind === "player") return true;
-    if (
-      selection.kind === "city" &&
-      isSettledInCity &&
-      currentCityId !== null &&
-      selection.cityId === currentCityId
-    ) {
-      return true;
-    }
-    return false;
-  }, [room, selection, isSettledInCity, currentCityId]);
+  const nextSettleEvent = useMemo<SettleEventCandidate | null>(() => {
+    if (!world || polityId <= 0) return null;
+    return world.world.getNextSettleEventForPolity(polityId, journeyJdn);
+  }, [world, polityId, journeyJdn]);
 
+  // Hover = preview, Click = commit! Settle mode stays strictly on journeyJdn until hovered!
   const displayedJdn = useMemo(() => {
     if (!room || room.status === "lobby") return previewJdn;
-    if (scoutJdn !== null) return scoutJdn;
     if (
-      isPlayerEffectivelySelected &&
-      playerAction.mode === "settle" &&
       room.status === "playing" &&
-      playerAction.targetEvent
+      playerMode === "settle" &&
+      isHoveringSettle &&
+      nextSettleEvent
     ) {
-      return playerAction.targetEvent.jdn;
+      return nextSettleEvent.jdn;
     }
+    if (scoutJdn !== null) return scoutJdn;
     return journeyJdn;
   }, [
     room,
     previewJdn,
     scoutJdn,
-    isPlayerEffectivelySelected,
-    playerAction,
+    playerMode,
+    isHoveringSettle,
+    nextSettleEvent,
     journeyJdn,
   ]);
 
@@ -384,6 +385,9 @@ export default function PeregrinuGame() {
     setHudLng(ph.lng);
     setLandKm(ph.landKm);
     setSeaKm(ph.seaKm);
+    setWanderPoints(ph.wanderPoints);
+    setSailPoints(ph.sailPoints);
+    setSettlePoints(ph.settlePoints);
     setTotalPoints(ph.totalPoints);
     setCurrentCityId(ph.currentCityId);
     setTrail([...ph.trail]);
@@ -511,6 +515,9 @@ export default function PeregrinuGame() {
       bearingRad: 0,
       landKm: 0,
       seaKm: 0,
+      wanderPoints: 0,
+      sailPoints: 0,
+      settlePoints: 0,
       totalPoints: 0,
       currentCityId: startCity.id,
       trail: [initPt],
@@ -537,11 +544,15 @@ export default function PeregrinuGame() {
     setIsSettledInCity(false);
     setPolityId(startPid);
     setCurrentCityId(startCity.id);
-    setSelection({ kind: "player" });
-    setPlayerAction({ mode: "menu" });
+    setSelection({ kind: "none" });
+    setPlayerMode("wander");
+    setIsHoveringSettle(false);
     setDaysElapsed(0);
     setLandKm(0);
     setSeaKm(0);
+    setWanderPoints(0);
+    setSailPoints(0);
+    setSettlePoints(0);
     setTotalPoints(0);
     setTrail([initPt]);
     setSummarySteps([startText]);
@@ -550,7 +561,8 @@ export default function PeregrinuGame() {
     setReachedDest(false);
     setLockedIn(false);
     setBestReachedPts(null);
-    setIsCinematicPlaying(false);
+    setIsInitialOptimalIntro(false);
+    setReplayPlaybackState("idle");
     setFloatingEvents([]);
     setActiveChronicleIdx(null);
     departedCityIdRef.current = startCity.id;
@@ -611,7 +623,7 @@ export default function PeregrinuGame() {
   // + Floating White Fading Chronicle Events Rising From Player on Globe!
   // =========================================================================
   const startPathReplay = useCallback(
-    (targetPathId: string) => {
+    (targetPathId: string, isIntro: boolean = false) => {
       if (!room || !currentRoundSpec) return;
 
       let rawPts: CompactPathPoint[] = [];
@@ -676,8 +688,9 @@ export default function PeregrinuGame() {
       setCinematicTrail([firstPt]);
       setFloatingEvents([]);
       frameCamera(firstPt.lat, firstPt.lng, 1.5, true);
+      setIsInitialOptimalIntro(isIntro);
       setReplayRunSeq((seq) => seq + 1);
-      setIsCinematicPlaying(true);
+      setReplayPlaybackState("playing");
     },
     [room, currentRoundSpec, playerId, frameCamera, world]
   );
@@ -687,14 +700,14 @@ export default function PeregrinuGame() {
     const revKey = `${room.code}:R${room.currentRound}`;
     if (revealTriggeredKeyRef.current === revKey) return;
     revealTriggeredKeyRef.current = revKey;
-    startPathReplay("best");
+    startPathReplay("best", true);
   }, [room, currentRoundSpec, startPathReplay]);
 
   useEffect(() => {
-    if (!isCinematicPlaying) return;
+    if (!isReplayActive) return;
     const { pts, chronicle: chrList } = replayDataRef.current;
     if (!pts || pts.length === 0) {
-      setIsCinematicPlaying(false);
+      setReplayPlaybackState("idle");
       return;
     }
 
@@ -733,7 +746,7 @@ export default function PeregrinuGame() {
       if (chrList[0]) {
         spawnFloatingAt(chrList[0].text, only.lat, only.lng);
       }
-      const t = setTimeout(() => setIsCinematicPlaying(false), 2200);
+      const t = setTimeout(() => setReplayPlaybackState("idle"), 2200);
       return () => clearTimeout(t);
     }
 
@@ -975,6 +988,12 @@ export default function PeregrinuGame() {
 
     const stepAnim = (now: number) => {
       if (cancelled) return;
+      if (replayPausedRef.current) {
+        lastFrameNow = now;
+        livePawnRef.current.speedRatio = 0;
+        requestAnimationFrame(stepAnim);
+        return;
+      }
       if (lastFrameNow === null) lastFrameNow = now;
       const dtMs = Math.min(100, Math.max(0, now - lastFrameNow));
       lastFrameNow = now;
@@ -1041,7 +1060,7 @@ export default function PeregrinuGame() {
       const p0 = pts[segIdx];
       const p1 = pts[Math.min(pts.length - 1, segIdx + 1)];
       if (!p0 || !p1) {
-        setIsCinematicPlaying(false);
+        setReplayPlaybackState("idle");
         return;
       }
 
@@ -1129,7 +1148,8 @@ export default function PeregrinuGame() {
         setCinematicTrail(pts);
         finishTimer = setTimeout(() => {
           if (!cancelled) {
-            setIsCinematicPlaying(false);
+            setIsInitialOptimalIntro(false);
+            setReplayPlaybackState("idle");
             setFollowPawn(false);
           }
         }, 2200);
@@ -1142,7 +1162,7 @@ export default function PeregrinuGame() {
       cancelAnimationFrame(raf);
       if (finishTimer) clearTimeout(finishTimer);
     };
-  }, [isCinematicPlaying, replayRunSeq, world]);
+  }, [isReplayActive, replayRunSeq, world]);
 
   // Undo & Reset (Efficient mode)
   const pushUndoSnapshot = useCallback(() => {
@@ -1163,6 +1183,9 @@ export default function PeregrinuGame() {
         daysElapsed,
         landKm: ph.landKm,
         seaKm: ph.seaKm,
+        wanderPoints: ph.wanderPoints,
+        sailPoints: ph.sailPoints,
+        settlePoints: ph.settlePoints,
         totalPoints: ph.totalPoints,
         trail: [...ph.trail],
         summarySteps: [...ph.summarySteps],
@@ -1191,6 +1214,9 @@ export default function PeregrinuGame() {
         bearingRad: last.bearingRad,
         landKm: last.landKm,
         seaKm: last.seaKm,
+        wanderPoints: last.wanderPoints,
+        sailPoints: last.sailPoints,
+        settlePoints: last.settlePoints,
         totalPoints: last.totalPoints,
         currentCityId: last.currentCityId,
         trail: [...last.trail],
@@ -1217,12 +1243,21 @@ export default function PeregrinuGame() {
       setDaysElapsed(last.daysElapsed);
       setLandKm(last.landKm);
       setSeaKm(last.seaKm);
+      setWanderPoints(last.wanderPoints);
+      setSailPoints(last.sailPoints);
+      setSettlePoints(last.settlePoints);
       setTotalPoints(last.totalPoints);
       setTrail(last.trail);
       setSummarySteps(last.summarySteps);
       setChronicle(last.chronicle);
-      setSelection({ kind: "player" });
-      setPlayerAction({ mode: "menu" });
+      setPlayerMode(
+        last.pawnState === "house"
+          ? "settle"
+          : last.medium === "sea"
+            ? "sail"
+            : "wander"
+      );
+      setIsHoveringSettle(false);
       setReachedDest(
         currentRoundSpec
           ? last.currentCityId === currentRoundSpec.destCityId
@@ -1281,6 +1316,9 @@ export default function PeregrinuGame() {
       bearingRad: 0,
       landKm: 0,
       seaKm: 0,
+      wanderPoints: 0,
+      sailPoints: 0,
+      settlePoints: 0,
       totalPoints: 0,
       currentCityId: startCity.id,
       trail: [initPt],
@@ -1304,11 +1342,15 @@ export default function PeregrinuGame() {
     setIsSettledInCity(false);
     setPolityId(startPid);
     setCurrentCityId(startCity.id);
-    setSelection({ kind: "player" });
-    setPlayerAction({ mode: "menu" });
+    setSelection({ kind: "none" });
+    setPlayerMode("wander");
+    setIsHoveringSettle(false);
     setDaysElapsed(0);
     setLandKm(0);
     setSeaKm(0);
+    setWanderPoints(0);
+    setSailPoints(0);
+    setSettlePoints(0);
     setTotalPoints(0);
     setTrail([initPt]);
     setSummarySteps([startText]);
@@ -1362,14 +1404,13 @@ export default function PeregrinuGame() {
     return wm.getEnclaveRegionSet(startRid, polityId, journeyJdn);
   }, [world, room, journeyJdn, polityId, currentCityId, hudLat, hudLng]);
 
-  const handleSelectPlayerAndRestore = useCallback(() => {
+  const handleRecenterPlayer = useCallback(() => {
     if (!world || !room || room.status !== "playing") return;
     setScoutJdn(null);
-    setSelection({ kind: "player" });
 
     const wm = world.world;
     const ph = physicsRef.current;
-    if (playerAction.mode === "wander") {
+    if (playerMode === "wander") {
       const encFrame = currentEnclaveRegions
         ? wm.computeRegionSetCameraFrame(currentEnclaveRegions)
         : null;
@@ -1379,7 +1420,7 @@ export default function PeregrinuGame() {
         encFrame ? Math.min(1.45, encFrame.cameraDist) : 1.32,
         true
       );
-    } else if (playerAction.mode === "sail") {
+    } else if (playerMode === "sail") {
       const kf = wm.computePolityCameraFrame(polityId, journeyJdn);
       frameCamera(
         ph.lat,
@@ -1388,12 +1429,12 @@ export default function PeregrinuGame() {
         true
       );
     } else {
-      frameCamera(ph.lat, ph.lng, 1.2, true);
+      frameCamera(ph.lat, ph.lng, 1.24, true);
     }
   }, [
     world,
     room,
-    playerAction,
+    playerMode,
     journeyJdn,
     polityId,
     currentEnclaveRegions,
@@ -1462,7 +1503,7 @@ export default function PeregrinuGame() {
 
     pushUndoSnapshot();
     setScoutJdn(null);
-    setSelection({ kind: "player" });
+    setIsHoveringSettle(false);
 
     const finalizeWander = (rawLat: number, rawLng: number) => {
       const validPt = wm.findNearestAuthorizedPoint(
@@ -1488,7 +1529,7 @@ export default function PeregrinuGame() {
       setMedium("land");
       setPawnState("stagecoach");
       setIsSettledInCity(false);
-      setPlayerAction({ mode: "wander", moving: false });
+      setPlayerMode("wander");
       syncPhysicsToReact();
 
       const startRid = validPt ? validPt.regionId : wm.findRegionAt(targetLng, targetLat);
@@ -1577,7 +1618,7 @@ export default function PeregrinuGame() {
 
     pushUndoSnapshot();
     setScoutJdn(null);
-    setSelection({ kind: "player" });
+    setIsHoveringSettle(false);
 
     const finalizeSail = (waterLat: number, waterLng: number) => {
       if (wasLand && city) {
@@ -1593,7 +1634,7 @@ export default function PeregrinuGame() {
       setMedium("sea");
       setPawnState("boat");
       setIsSettledInCity(false);
-      setPlayerAction({ mode: "sail", moving: false });
+      setPlayerMode("sail");
       syncPhysicsToReact();
 
       const kf = wm.computePolityCameraFrame(polityId, journeyJdn);
@@ -1660,11 +1701,9 @@ export default function PeregrinuGame() {
     }
 
     setScoutJdn(null);
-    setSelection({ kind: "player" });
+    setIsHoveringSettle(false);
 
-    const nextEv = wm.getNextSettleEventForPolity(polityId, journeyJdn);
-
-    const finalizeSettlePreview = (targetLat: number, targetLng: number) => {
+    const finalizeSettleMode = (targetLat: number, targetLng: number) => {
       ph.lat = targetLat;
       ph.lng = targetLng;
       livePawnRef.current.lat = targetLat;
@@ -1675,10 +1714,7 @@ export default function PeregrinuGame() {
       setMedium("land");
       setPawnState("house");
       setIsSettledInCity(Boolean(city));
-      setPlayerAction({
-        mode: "settle",
-        targetEvent: nextEv,
-      });
+      setPlayerMode("settle");
       syncPhysicsToReact();
       frameCamera(targetLat, targetLng, 1.28, true);
     };
@@ -1702,13 +1738,13 @@ export default function PeregrinuGame() {
         polityId,
         finalCityId: city.id,
         onComplete: () => {
-          finalizeSettlePreview(city.lat, city.lng);
+          finalizeSettleMode(city.lat, city.lng);
         },
       };
       return;
     }
 
-    finalizeSettlePreview(city ? city.lat : ph.lat, city ? city.lng : ph.lng);
+    finalizeSettleMode(city ? city.lat : ph.lat, city ? city.lng : ph.lng);
   }, [
     world,
     room,
@@ -1729,20 +1765,21 @@ export default function PeregrinuGame() {
       !room ||
       room.status !== "playing" ||
       lockedIn ||
-      playerAction.mode !== "settle" ||
-      !playerAction.targetEvent
+      playerMode !== "settle" ||
+      !nextSettleEvent
     ) {
       return;
     }
 
     const wm = world.world;
-    const ev = playerAction.targetEvent;
+    const ev = nextSettleEvent;
     const nextJdn = Math.max(journeyJdn, Math.min(wm.endJdn, ev.jdn));
     if (nextJdn <= journeyJdn) {
-      setPlayerAction({ mode: "menu" });
       return;
     }
 
+    // Lock in the committed state (exit hover preview immediately so we display the committed date!)
+    setIsHoveringSettle(false);
     pushUndoSnapshot();
 
     const addDays = nextJdn - journeyJdn;
@@ -1766,6 +1803,7 @@ export default function PeregrinuGame() {
     const newName = getPolityDisplayName(wm, newPid);
     const placeLabel = city ? getCityDisplayName(city, nextJdn) : "homestead";
 
+    ph.settlePoints += addPts;
     ph.totalPoints += addPts;
 
     // Record city arrival before the settlement-end / country-switch event when settling in a city
@@ -1811,10 +1849,6 @@ export default function PeregrinuGame() {
     livePawnRef.current.pawnState = "house";
     syncPhysicsToReact();
 
-    // Immediately chain to the NEXT qualifying event for the new (polityId, nextJdn)
-    const followingEv = wm.getNextSettleEventForPolity(newPid, nextJdn);
-    setPlayerAction({ mode: "settle", targetEvent: followingEv });
-
     if (countryChanged) {
       showToast(`${ev.title} — ${placeLabel} is now under ${newName}.`);
     } else {
@@ -1824,7 +1858,8 @@ export default function PeregrinuGame() {
     world,
     room,
     lockedIn,
-    playerAction,
+    playerMode,
+    nextSettleEvent,
     journeyJdn,
     polityId,
     daysElapsed,
@@ -1833,10 +1868,6 @@ export default function PeregrinuGame() {
     syncPhysicsToReact,
     showToast,
   ]);
-
-  const handleCancelSettle = useCallback(() => {
-    setPlayerAction({ mode: "menu" });
-  }, []);
 
   const handleCityArrival = useCallback(
     (
@@ -1851,8 +1882,6 @@ export default function PeregrinuGame() {
     ) => {
       if (!room || !world || !currentRoundSpec) return;
 
-      setSelection({ kind: "player" });
-      setPlayerAction({ mode: "menu" });
       frameCamera(city.lat, city.lng, 1.2, true);
 
       if (city.id === currentRoundSpec.destCityId) {
@@ -1903,8 +1932,7 @@ export default function PeregrinuGame() {
     pawnState,
     polityId,
     lockedIn,
-    selection,
-    playerAction,
+    playerMode,
   });
   rulesRef.current = {
     world,
@@ -1916,8 +1944,7 @@ export default function PeregrinuGame() {
     pawnState,
     polityId,
     lockedIn,
-    selection,
-    playerAction,
+    playerMode,
   };
 
   // =========================================================================
@@ -1975,8 +2002,10 @@ export default function PeregrinuGame() {
         if (stepDistKm > 0.01 && rl.world && rl.room) {
           if (effMed === "sea") {
             const seaInfo = seaPointsPerKm(rl.room.mode, curLat, curLng, brg);
+            const pts = stepDistKm * seaInfo.ptsPerKm;
             ph.seaKm += stepDistKm;
-            ph.totalPoints += stepDistKm * seaInfo.ptsPerKm;
+            ph.sailPoints += pts;
+            ph.totalPoints += pts;
           } else {
             const mult = landPointsPerKm(
               rl.room.mode,
@@ -1984,8 +2013,10 @@ export default function PeregrinuGame() {
               curLng,
               rl.world.world.terrainGrid
             );
+            const pts = stepDistKm * mult;
             ph.landKm += stepDistKm;
-            ph.totalPoints += stepDistKm * mult;
+            ph.wanderPoints += pts;
+            ph.totalPoints += pts;
           }
           qt.kmSinceTrailPt += stepDistKm;
         }
@@ -2034,7 +2065,7 @@ export default function PeregrinuGame() {
         !rl.room ||
         rl.room.status !== "playing" ||
         rl.lockedIn ||
-        rl.playerAction.mode === "settle"
+        rl.playerMode === "settle"
       ) {
         livePawnRef.current.speedRatio = 0;
         return;
@@ -2055,18 +2086,6 @@ export default function PeregrinuGame() {
 
       if (rl.scoutJdn !== null) setScoutJdn(null);
       setFollowPawn(true);
-
-      if (rl.selection.kind !== "player") {
-        setSelection({ kind: "player" });
-      }
-      if (rl.playerAction.mode === "menu") {
-        setPlayerAction({
-          mode: rl.medium === "sea" ? "sail" : "wander",
-          moving: true,
-        });
-      } else if (!rl.playerAction.moving) {
-        setPlayerAction({ ...rl.playerAction, moving: true });
-      }
 
       const activePawn: PawnVisualState =
         rl.medium === "sea" ? "boat" : "stagecoach";
@@ -2202,8 +2221,10 @@ export default function PeregrinuGame() {
           movedPos.lng,
           wm.terrainGrid
         );
+        const pts = actualStepKm * mult;
         ph.landKm += actualStepKm;
-        ph.totalPoints += actualStepKm * mult;
+        ph.wanderPoints += pts;
+        ph.totalPoints += pts;
       } else {
         const seaInfo = seaPointsPerKm(
           rl.room.mode,
@@ -2211,8 +2232,10 @@ export default function PeregrinuGame() {
           movedPos.lng,
           usedBearing
         );
+        const pts = actualStepKm * seaInfo.ptsPerKm;
         ph.seaKm += actualStepKm;
-        ph.totalPoints += actualStepKm * seaInfo.ptsPerKm;
+        ph.sailPoints += pts;
+        ph.totalPoints += pts;
         if (now - lastHudSyncAt > 150) {
           setSeaCurrentInfo({
             ptsPerKm: seaInfo.ptsPerKm,
@@ -2317,17 +2340,14 @@ export default function PeregrinuGame() {
     handleCityArrival,
   ]);
 
-  // Visibility modes
+  // Visibility modes (player is ALWAYS active; inspecting a country highlights it without deselecting player!)
   const countryVisibilityMode = useMemo<CountryVisibilityMode>(() => {
     if (!room || room.status !== "playing") return "all_highlighted";
     if (selection.kind === "country") return "single_country_selected";
-    if (isPlayerEffectivelySelected) {
-      if (playerAction.mode === "wander") return "enclave_only";
-      if (playerAction.mode === "sail") return "single_country_only";
-      if (playerAction.mode === "settle") return "all_highlighted";
-    }
+    if (playerMode === "wander") return "enclave_only";
+    if (playerMode === "sail") return "single_country_only";
     return "all_highlighted";
-  }, [room, selection, isPlayerEffectivelySelected, playerAction.mode]);
+  }, [room, selection, playerMode]);
 
   const highlightedCityIds = useMemo<Set<number>>(() => {
     const set = new Set<number>();
@@ -2344,59 +2364,57 @@ export default function PeregrinuGame() {
           set.add(c.id);
         }
       }
+      if (room?.status === "playing" && currentCityId !== null) {
+        set.add(currentCityId);
+      }
       return set;
     }
 
     if (!room || room.status !== "playing") return set;
 
-    if (playerAction.mode !== "settle" && currentCityId !== null) {
-      set.add(currentCityId);
-    }
-
-    if (isPlayerEffectivelySelected) {
-      if (playerAction.mode === "settle") {
-        return set;
-      }
-      const owners = wm.getOwnersAtJdn(journeyJdn);
-      if (playerAction.mode === "wander") {
-        for (const c of wm.cities) {
-          if (c.foundedJdn !== null && journeyJdn < c.foundedJdn) continue;
-          if (owners[c.regionId] !== polityId) continue;
-          if (
-            !currentEnclaveRegions ||
-            currentEnclaveRegions.has(c.regionId)
-          ) {
-            set.add(c.id);
-          }
+    const owners = wm.getOwnersAtJdn(displayedJdn);
+    if (playerMode === "wander") {
+      for (const c of wm.cities) {
+        if (c.foundedJdn !== null && displayedJdn < c.foundedJdn) continue;
+        if (owners[c.regionId] !== polityId) continue;
+        if (!currentEnclaveRegions || currentEnclaveRegions.has(c.regionId)) {
+          set.add(c.id);
         }
-        if (currentCityId !== null) set.add(currentCityId);
-        return set;
-      }
-      if (playerAction.mode === "sail") {
-        for (const c of wm.cities) {
-          if (
-            c.isPort &&
-            owners[c.regionId] === polityId &&
-            (c.foundedJdn === null || journeyJdn >= c.foundedJdn)
-          ) {
-            set.add(c.id);
-          }
-        }
-        return set;
       }
       if (currentCityId !== null) set.add(currentCityId);
+      return set;
     }
-
+    if (playerMode === "sail") {
+      for (const c of wm.cities) {
+        if (
+          c.isPort &&
+          owners[c.regionId] === polityId &&
+          (c.foundedJdn === null || displayedJdn >= c.foundedJdn)
+        ) {
+          set.add(c.id);
+        }
+      }
+      if (currentCityId !== null) set.add(currentCityId);
+      return set;
+    }
+    // Settle mode: keep current city + destination + current realm cities visible & clickable!
+    for (const c of wm.cities) {
+      if (
+        owners[c.regionId] === polityId &&
+        (c.foundedJdn === null || displayedJdn >= c.foundedJdn)
+      ) {
+        set.add(c.id);
+      }
+    }
+    if (currentCityId !== null) set.add(currentCityId);
     return set;
   }, [
     world,
     room,
     selection,
     displayedJdn,
-    isPlayerEffectivelySelected,
-    playerAction.mode,
+    playerMode,
     currentCityId,
-    journeyJdn,
     polityId,
     currentEnclaveRegions,
   ]);
@@ -2444,7 +2462,7 @@ export default function PeregrinuGame() {
         }
         frameCamera(entry.lat, entry.lng, 1.22, false);
       } else if (room?.status === "reveal") {
-        setIsCinematicPlaying(false);
+        setReplayPlaybackState("idle");
         setJourneyJdn(entry.jdn);
         if (entry.polityId > 0) setPolityId(entry.polityId);
         setMedium(entry.medium);
@@ -2608,7 +2626,7 @@ export default function PeregrinuGame() {
 
   const revealPaths = useMemo<RenderedPathLine[]>(() => {
     if (!room || room.status !== "reveal" || !currentRoundSpec) return [];
-    if (isCinematicPlaying) {
+    if (isReplayActive) {
       return [
         {
           id: replayingPathId || "best",
@@ -2643,13 +2661,134 @@ export default function PeregrinuGame() {
   }, [
     room,
     currentRoundSpec,
-    isCinematicPlaying,
+    isReplayActive,
     replayingPathId,
     replayingPathLabel,
     replayingPathColor,
     cinematicTrail,
     playerId,
   ]);
+
+  // Ordered run list for the Reveal Controller ring (Prev / Best / Next / Yours) with names & scores!
+  const revealRunOrder = useMemo<
+    { id: string; name: string; points: number }[]
+  >(() => {
+    if (!room || room.status !== "reveal" || !currentRoundSpec) return [];
+    const subs = Object.values(room.submissions[room.currentRound] || {}).sort(
+      (a, b) => a.totalPoints - b.totalPoints
+    );
+    return [
+      {
+        id: "best",
+        name: "Optimal",
+        points: currentRoundSpec.bestPath.totalPoints,
+      },
+      ...subs.map((s) => ({
+        id: s.playerId,
+        name: s.playerName,
+        points: s.totalPoints,
+      })),
+    ];
+  }, [room, currentRoundSpec]);
+
+  const activeRevealRunId = isReplayActive
+    ? replayingPathId || "best"
+    : selectedPathId || "best";
+
+  const activeRevealIdx = Math.max(
+    0,
+    revealRunOrder.findIndex((r) => r.id === activeRevealRunId)
+  );
+  const activeRevealRun = revealRunOrder[activeRevealIdx] || null;
+  const activeRevealRunLabel = activeRevealRun
+    ? activeRevealRun.id === playerId
+      ? `${activeRevealRun.name} (You)`
+      : activeRevealRun.name
+    : "Optimal";
+
+  const hasOwnSubmission = Boolean(
+    room &&
+      room.status === "reveal" &&
+      room.submissions[room.currentRound]?.[playerId]
+  );
+
+  const revealBestSlot: RevealSlotInfo | undefined = revealRunOrder[0]
+    ? { name: revealRunOrder[0].name, points: revealRunOrder[0].points }
+    : undefined;
+  const revealOwnRun = revealRunOrder.find((r) => r.id === playerId);
+  const revealYoursSlot: RevealSlotInfo | undefined = revealOwnRun
+    ? { name: revealOwnRun.name, points: revealOwnRun.points }
+    : { name: playerName, points: null };
+  const revealPrevRun =
+    revealRunOrder.length > 1
+      ? revealRunOrder[
+          (activeRevealIdx - 1 + revealRunOrder.length) % revealRunOrder.length
+        ]
+      : revealRunOrder[0];
+  const revealNextRun =
+    revealRunOrder.length > 1
+      ? revealRunOrder[(activeRevealIdx + 1) % revealRunOrder.length]
+      : revealRunOrder[0];
+  const revealPrevSlot: RevealSlotInfo | undefined = revealPrevRun
+    ? { name: revealPrevRun.name, points: revealPrevRun.points }
+    : undefined;
+  const revealNextSlot: RevealSlotInfo | undefined = revealNextRun
+    ? { name: revealNextRun.name, points: revealNextRun.points }
+    : undefined;
+
+  const handleExitReplayToAllRoutes = useCallback(() => {
+    setIsInitialOptimalIntro(false);
+    setReplayPlaybackState("idle");
+    setFollowPawn(false);
+    setFloatingEvents([]);
+    const pts = replayDataRef.current.pts;
+    if (pts.length > 0) {
+      setJourneyJdn(pts[pts.length - 1].jdn);
+    }
+  }, []);
+
+  const handleSelectRevealRun = useCallback(
+    (targetId: string) => {
+      setIsInitialOptimalIntro(false);
+      setSelectedPathId(targetId);
+      setActiveChronicleIdx(null);
+      if (replayPlaybackState !== "idle") {
+        startPathReplay(targetId, false);
+      } else {
+        const found = revealPaths.find((r) => r.id === targetId);
+        if (found && found.points.length > 0) {
+          const lastP = found.points[found.points.length - 1];
+          setJourneyJdn(lastP.jdn);
+          setScoutJdn(null);
+        }
+      }
+    },
+    [replayPlaybackState, startPathReplay, revealPaths]
+  );
+
+  const handleCycleRevealRun = useCallback(
+    (delta: number) => {
+      if (revealRunOrder.length <= 1) return;
+      const curIdx = Math.max(
+        0,
+        revealRunOrder.findIndex((r) => r.id === activeRevealRunId)
+      );
+      const nextIdx =
+        (curIdx + delta + revealRunOrder.length) % revealRunOrder.length;
+      handleSelectRevealRun(revealRunOrder[nextIdx].id);
+    },
+    [revealRunOrder, activeRevealRunId, handleSelectRevealRun]
+  );
+
+  const handleReplayToggle = useCallback(() => {
+    if (replayPlaybackState === "playing") {
+      setReplayPlaybackState("paused");
+    } else if (replayPlaybackState === "paused") {
+      setReplayPlaybackState("playing");
+    } else {
+      startPathReplay(selectedPathId || "best", false);
+    }
+  }, [replayPlaybackState, selectedPathId, startPathReplay]);
 
   if (loadError) {
     return (
@@ -2715,122 +2854,12 @@ export default function PeregrinuGame() {
       haversineKm(hudLat, hudLng, startCity.lat, startCity.lng) > 100
   );
 
-  // Radial capabilities
+  // Mode capabilities (decoupled from city/country inspection!)
   const canWanderFromHere = Boolean(medium === "land" || currentCity !== null);
   const canSailFromHere = Boolean(
     medium === "sea" || (currentCity && currentCity.isPort)
   );
   const canSettleHere = Boolean(medium === "land" || currentCity !== null);
-
-  let radialMenuNode: React.ReactNode = null;
-  if (
-    room &&
-    room.status === "playing" &&
-    !lockedIn &&
-    isPlayerEffectivelySelected &&
-    scoutJdn === null
-  ) {
-    if (playerAction.mode === "settle") {
-      const nextEv = playerAction.targetEvent;
-      radialMenuNode = (
-        <div
-          id="settle-preview-menu"
-          className="relative -translate-x-1/2 -translate-y-full -mt-7 atlas-paper px-3 py-2 text-center min-w-[240px] max-w-[330px]"
-        >
-          <button
-            id="settle-cancel-button"
-            type="button"
-            onClick={handleCancelSettle}
-            className="absolute top-1.5 right-1.5 p-0.5 text-[#574430] hover:text-[#8b261d] cursor-pointer"
-            title="Exit Settle Mode"
-            aria-label="Exit settle mode"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-          <div className="text-[10px] uppercase tracking-widest text-[#7a644b] font-bold mb-1.5 pr-4">
-            {nextEv ? "Previewing Next Historical Event" : "End of Realm History"}
-          </div>
-          <button
-            id="settle-next-event-button"
-            type="button"
-            disabled={!nextEv}
-            onClick={handleConfirmSettle}
-            className="w-full atlas-btn-primary py-2 px-3 text-xs font-serif-atlas font-bold leading-snug cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-          >
-            {nextEv
-              ? `Settle to ${nextEv.dateLabel} (${nextEv.title})`
-              : `No further historical events for ${getPolityDisplayName(wm, polityId)}`}
-          </button>
-        </div>
-      );
-    } else {
-      const buttonsVisible =
-        currentCityId !== null ||
-        playerAction.mode === "menu" ||
-        !playerAction.moving;
-      if (buttonsVisible) {
-        radialMenuNode = (
-          <div id="radial-action-menu" className="relative pointer-events-none">
-            <button
-              id="wander-hud-button"
-              type="button"
-              disabled={!canWanderFromHere}
-              onClick={handleEnterWanderMode}
-              className={`pointer-events-auto absolute -left-24 -top-12 px-2.5 py-1 text-xs font-serif-atlas font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer shadow-md ${
-                playerAction.mode === "wander"
-                  ? "atlas-btn-primary"
-                  : "atlas-btn"
-              }`}
-              title={
-                canWanderFromHere
-                  ? "Wander overland across this enclave"
-                  : "Dock within a port city's harbor zone to wander overland"
-              }
-            >
-              <Compass className="w-3.5 h-3.5" />
-              <span>Wander</span>
-            </button>
-
-            <button
-              id="sail-hud-button"
-              type="button"
-              disabled={!canSailFromHere}
-              onClick={handleEnterSailMode}
-              className={`pointer-events-auto absolute -translate-x-1/2 -top-20 px-2.5 py-1 text-xs font-serif-atlas font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer shadow-md ${
-                playerAction.mode === "sail"
-                  ? "atlas-btn-maritime"
-                  : "atlas-btn"
-              }`}
-              title={
-                canSailFromHere
-                  ? "Sail across the seas to reachable ports of this realm"
-                  : "Reach a portuar city with sea access to sail"
-              }
-            >
-              <Ship className="w-3.5 h-3.5" />
-              <span>Sail</span>
-            </button>
-
-            <button
-              id="settle-hud-button"
-              type="button"
-              disabled={!canSettleHere}
-              onClick={handleEnterSettleMode}
-              className="pointer-events-auto absolute left-4 -top-12 atlas-btn px-2.5 py-1 text-xs font-serif-atlas font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer shadow-md"
-              title="Settle on land and advance to the next historical event"
-            >
-              <Home className="w-3.5 h-3.5 text-[#8b261d]" />
-              <span>Settle</span>
-            </button>
-          </div>
-        );
-      }
-    }
-  }
-
-  const radialAnchor = currentCity
-    ? { lat: currentCity.lat, lng: currentCity.lng }
-    : { lat: hudLat, lng: hudLng };
 
   const lockedPlayersCount =
     room && room.status === "playing"
@@ -2886,29 +2915,30 @@ export default function PeregrinuGame() {
         showPawn3D={Boolean(
           room &&
             (room.status === "playing" ||
-              isCinematicPlaying ||
+              isReplayActive ||
               (room.status === "reveal" && activeChronicleIdx !== null))
         )}
-        isPlayerSelected={isPlayerEffectivelySelected}
-        radialMenuContent={radialMenuNode}
-        radialAnchorLatLng={radialAnchor}
+        isPlayerSelected={Boolean(room && room.status === "playing")}
         liveTrail={room?.status === "playing" ? trail : []}
         revealPaths={revealPaths}
-        isReplayPlaying={isCinematicPlaying}
+        isReplayPlaying={isReplayActive}
         replayRunSeq={replayRunSeq}
         floatingEvents={floatingEvents}
         selectedPathId={
-          room?.status === "reveal" && !isCinematicPlaying
-            ? selectedPathId
-            : null
+          room?.status === "reveal" && !isReplayActive ? selectedPathId : null
         }
         followPawn={
-          room?.status === "playing" || isCinematicPlaying ? followPawn : false
+          room?.status === "playing" || isReplayActive ? followPawn : false
         }
         onFollowChange={setFollowPawn}
         cameraFrameSignal={cameraFrameSignal}
         zoomSignal={zoomSignal}
-        onClickPlayer={handleSelectPlayerAndRestore}
+        verticalCenterOffsetPx={
+          room && (room.status === "playing" || room.status === "reveal")
+            ? 108
+            : 0
+        }
+        onClickPlayer={handleRecenterPlayer}
         onClickCity={handleSelectCity}
         onClickCountry={handleSelectCountry}
         onClickEmpty={() => setSelection({ kind: "none" })}
@@ -2924,15 +2954,15 @@ export default function PeregrinuGame() {
         }}
       />
 
-      {/* Top Gameplay HUD Bar */}
+      {/* Top Gameplay HUD Bar (journey-stats-hud-card removed; stats live on the circular controller!) */}
       {room && room.status === "playing" && startCity && destCity && (
         <div
           id="top-hud-bar"
-          className="pointer-events-none fixed top-3 inset-x-4 z-20 flex flex-wrap items-start justify-between gap-2"
+          className="pointer-events-none fixed top-3 inset-x-4 z-20 grid grid-cols-[1fr_auto_1fr] items-start gap-2"
         >
           <div
             id="mission-hud-card"
-            className="pointer-events-auto flex flex-wrap items-center gap-3 atlas-paper px-3.5 py-2"
+            className="pointer-events-auto justify-self-start flex flex-wrap items-center gap-3 atlas-paper px-3.5 py-2"
           >
             <div>
               <div
@@ -3008,15 +3038,15 @@ export default function PeregrinuGame() {
 
             <div className="h-6 w-px bg-[#856b49]/50" />
 
-            {/* Clean Current Atlas Date HUD Badge (replaces TimelineBar!) */}
+            {/* Clean Current Atlas Date HUD Badge (shows Event Preview ONLY on hover!) */}
             <div id="current-date-hud-badge" className="text-left text-xs">
               <div className="flex items-center gap-1 text-[10px] text-[#7a644b] uppercase tracking-wider font-bold">
                 <Calendar className="w-3 h-3 text-[#8b261d]" />
                 <span>
-                  {scoutJdn !== null
-                    ? "Inspecting Date"
-                    : playerAction.mode === "settle" && playerAction.targetEvent
-                      ? "Event Preview"
+                  {playerMode === "settle" && isHoveringSettle && nextSettleEvent
+                    ? "Event Preview"
+                    : scoutJdn !== null
+                      ? "Inspecting Date"
                       : "Current Date"}
                 </span>
               </div>
@@ -3028,7 +3058,7 @@ export default function PeregrinuGame() {
                   <button
                     id="return-to-journey-date-button"
                     type="button"
-                    onClick={handleSelectPlayerAndRestore}
+                    onClick={handleRecenterPlayer}
                     className="atlas-btn px-1.5 py-0.5 text-[10px] font-bold uppercase cursor-pointer"
                   >
                     Return
@@ -3061,163 +3091,8 @@ export default function PeregrinuGame() {
                 </span>
               </div>
             </button>
-
-            <div className="h-6 w-px bg-[#856b49]/50" />
-
-            <button
-              id="focus-traveler-top-hud-button"
-              type="button"
-              onClick={handleSelectPlayerAndRestore}
-              className={`px-2.5 py-1 text-xs font-bold border cursor-pointer ${
-                isPlayerEffectivelySelected
-                  ? "bg-[#8b261d] text-[#f9f3e5] border-[#4a110c]"
-                  : "atlas-btn"
-              }`}
-              title="Select traveler and restore current action"
-            >
-              {currentCity
-                ? `In ${getCityDisplayName(currentCity, displayedJdn)}`
-                : "Traveler"}
-            </button>
           </div>
-
-          <div
-            id="journey-stats-hud-card"
-            className="pointer-events-auto flex flex-wrap items-center gap-2 atlas-paper px-3 py-2"
-          >
-            <div
-              id="journey-metrics-strip"
-              className="flex items-center gap-2.5 text-xs font-mono mr-1"
-            >
-              <span
-                id="journey-years-stat"
-                className="flex items-center gap-1 text-[#23170e]"
-              >
-                <Hourglass className="w-3.5 h-3.5 text-[#8b261d]" />
-                {yearsElapsed.toFixed(2)}y
-              </span>
-              <span
-                id="journey-land-stat"
-                className="flex items-center gap-1 text-[#23170e]"
-              >
-                <Compass className="w-3.5 h-3.5 text-[#2e5938]" />
-                {Math.round(landKm).toLocaleString()}km
-              </span>
-              <span
-                id="journey-sea-stat"
-                className="flex items-center gap-1 text-[#23170e]"
-              >
-                <Ship className="w-3.5 h-3.5 text-[#1f4b66]" />
-                {Math.round(seaKm).toLocaleString()}km
-              </span>
-              <span
-                id="journey-score-badge"
-                className="text-sm font-extrabold text-[#8b261d] bg-[#e6d6b0] border border-[#6e5638] px-2 py-0.5"
-              >
-                {Math.round(totalPoints).toLocaleString()} pts
-              </span>
-            </div>
-
-            <button
-              id="chronicle-hud-button"
-              type="button"
-              onClick={() => setShowLiveChronicle((v) => !v)}
-              className={`px-2.5 py-1 text-xs font-bold flex items-center gap-1 border cursor-pointer ${
-                showLiveChronicle
-                  ? "bg-[#8b261d] text-[#f9f3e5] border-[#4a110c]"
-                  : "atlas-btn"
-              }`}
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>Chronicle</span>
-            </button>
-
-            {room.mode === "efficient" ? (
-              <>
-                <button
-                  id="undo-hud-button"
-                  type="button"
-                  disabled={undoStack.length === 0 || lockedIn}
-                  onClick={handleUndo}
-                  className="atlas-btn px-2.5 py-1 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <Undo2 className="w-3.5 h-3.5" />
-                  <span>Undo</span>
-                </button>
-                <button
-                  id="reset-round-hud-button"
-                  type="button"
-                  disabled={lockedIn}
-                  onClick={handleResetRound}
-                  className="atlas-btn p-1.5 cursor-pointer"
-                  title="Reset round"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-              </>
-            ) : (
-              <span
-                id="no-undo-hud-badge"
-                className="text-[10px] uppercase tracking-wider font-bold text-[#8b261d] bg-[#8b261d]/10 border border-[#8b261d]/50 px-2 py-1"
-              >
-                No Undo
-              </span>
-            )}
-
-            {(reachedDest || bestReachedPts !== null) && !lockedIn && (
-              <button
-                id="seal-route-hud-button"
-                type="button"
-                onClick={() => {
-                  setLockedIn(true);
-                  submitProgressToServer({
-                    reachedDestination: true,
-                    lockedIn: true,
-                  });
-                }}
-                className="atlas-btn-primary px-3 py-1 text-xs font-bold flex items-center gap-1 cursor-pointer"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>
-                  Seal Route (
-                  {(bestReachedPts ?? Math.round(totalPoints)).toLocaleString()}{" "}
-                  pts)
-                </span>
-              </button>
-            )}
-
-            {/* Option to end & replay even an incomplete journey without waiting out the clock! */}
-            {!reachedDest && bestReachedPts === null && !lockedIn && (
-              <button
-                id="end-and-replay-hud-button"
-                type="button"
-                onClick={() => {
-                  syncPhysicsToReact();
-                  setLockedIn(true);
-                  submitProgressToServer({
-                    reachedDestination: false,
-                    lockedIn: true,
-                    forceReplace: true,
-                  });
-                }}
-                className="atlas-btn px-2.5 py-1 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                title="End expedition now and proceed to route replay & comparison"
-              >
-                <Flag className="w-3.5 h-3.5 text-[#8b261d]" />
-                <span>End & Replay</span>
-              </button>
-            )}
-
-            {lockedIn && (
-              <span
-                id="route-sealed-hud-badge"
-                className="flex items-center gap-1 bg-[#2e5938]/15 border border-[#2e5938] text-[#2e5938] font-bold px-2.5 py-1 text-xs"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Sealed</span>
-              </span>
-            )}
-          </div>
+          <div aria-hidden="true" />
         </div>
       )}
 
@@ -3342,21 +3217,6 @@ export default function PeregrinuGame() {
         >
           <Minus className="w-4 h-4" />
         </button>
-        {room && room.status === "playing" && (
-          <button
-            id="focus-traveler-hud-button"
-            type="button"
-            onClick={handleSelectPlayerAndRestore}
-            className={`w-9 h-9 border flex items-center justify-center cursor-pointer ${
-              isPlayerEffectivelySelected && scoutJdn === null
-                ? "bg-[#8b261d] text-[#f9f3e5] border-[#4a110c]"
-                : "atlas-btn"
-            }`}
-            title="Select & Focus Traveler"
-          >
-            <Crosshair className="w-4 h-4" />
-          </button>
-        )}
         {room && (
           <button
             id="exit-to-menu-hud-button"
@@ -3432,13 +3292,194 @@ export default function PeregrinuGame() {
         />
       )}
 
-      {/* Always-Visible Bottom-Center 180-Heading Compass Helm Joystick */}
-      {room && room.status === "playing" && !lockedIn && (
-        <MobileJoystick
-          disabled={playerAction.mode === "settle"}
+      {/* Unified Bottom-Center Circular Main Controller (Playing & Reveal!) */}
+      {room && room.status === "playing" && (
+        <MainController
+          variant="playing"
+          playerMode={playerMode}
+          canWander={canWanderFromHere}
+          canSail={canSailFromHere}
+          canSettle={canSettleHere}
+          controlsDisabled={lockedIn}
+          wanderPoints={wanderPoints}
+          sailPoints={sailPoints}
+          settlePoints={settlePoints}
+          totalPoints={totalPoints}
+          nextSettleEvent={nextSettleEvent}
+          isHoveringSettle={isHoveringSettle}
+          polityName={getPolityDisplayName(wm, polityId)}
           onVectorChange={(v) => {
             helmVecRef.current = v;
           }}
+          onSelectWander={handleEnterWanderMode}
+          onSelectSail={handleEnterSailMode}
+          onSelectSettle={handleEnterSettleMode}
+          onRecenter={handleRecenterPlayer}
+          onHoverSettleChange={setIsHoveringSettle}
+          onConfirmSettle={handleConfirmSettle}
+          leftSlot={
+            <div
+              id="playing-controller-left-dock"
+              className="atlas-paper p-2 flex flex-col gap-1.5 shadow-md min-w-[116px]"
+            >
+              <button
+                id="chronicle-hud-button"
+                type="button"
+                onClick={() => setShowLiveChronicle((v) => !v)}
+                className={`w-full px-2.5 py-1.5 text-xs font-bold flex items-center justify-center gap-1.5 border cursor-pointer whitespace-nowrap ${
+                  showLiveChronicle
+                    ? "bg-[#8b261d] text-[#f9f3e5] border-[#4a110c]"
+                    : "atlas-btn"
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                <span>Chronicle</span>
+              </button>
+
+              {room.mode === "efficient" ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    id="undo-hud-button"
+                    type="button"
+                    disabled={undoStack.length === 0 || lockedIn}
+                    onClick={handleUndo}
+                    className="flex-1 atlas-btn px-2 py-1.5 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Undo</span>
+                  </button>
+                  <button
+                    id="reset-round-hud-button"
+                    type="button"
+                    disabled={lockedIn}
+                    onClick={handleResetRound}
+                    className="atlas-btn px-2 py-1.5 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                    title="Retry round from starting city"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>Retry</span>
+                  </button>
+                </div>
+              ) : (
+                <span
+                  id="no-undo-hud-badge"
+                  className="text-center text-[10px] uppercase tracking-wider font-bold text-[#8b261d] bg-[#8b261d]/10 border border-[#8b261d]/50 px-2 py-1"
+                >
+                  No Undo
+                </span>
+              )}
+            </div>
+          }
+          rightSlot={
+            <div
+              id="playing-controller-right-dock"
+              className="atlas-paper p-2 flex flex-col gap-1.5 shadow-md"
+            >
+              {(reachedDest || bestReachedPts !== null) && !lockedIn && (
+                <button
+                  id="seal-route-hud-button"
+                  type="button"
+                  onClick={() => {
+                    setLockedIn(true);
+                    submitProgressToServer({
+                      reachedDestination: true,
+                      lockedIn: true,
+                    });
+                  }}
+                  className="atlas-btn-primary px-3 py-2 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Seal Route (
+                    {(
+                      bestReachedPts ?? Math.round(totalPoints)
+                    ).toLocaleString()}{" "}
+                    pts)
+                  </span>
+                </button>
+              )}
+
+              {!reachedDest && bestReachedPts === null && !lockedIn && (
+                <button
+                  id="end-and-replay-hud-button"
+                  type="button"
+                  onClick={() => {
+                    syncPhysicsToReact();
+                    setLockedIn(true);
+                    submitProgressToServer({
+                      reachedDestination: false,
+                      lockedIn: true,
+                      forceReplace: true,
+                    });
+                  }}
+                  className="atlas-btn px-3 py-2 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  title="End expedition now and proceed to route replay & comparison"
+                >
+                  <Flag className="w-3.5 h-3.5 text-[#8b261d] shrink-0" />
+                  <span>End & Replay</span>
+                </button>
+              )}
+
+              {lockedIn && (
+                <span
+                  id="route-sealed-hud-badge"
+                  className="flex items-center gap-1.5 bg-[#2e5938]/15 border border-[#2e5938] text-[#2e5938] font-bold px-3 py-1.5 text-xs whitespace-nowrap"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Sealed</span>
+                </span>
+              )}
+            </div>
+          }
+        />
+      )}
+
+      {room && room.status === "reveal" && currentRoundSpec && (
+        <MainController
+          variant="reveal"
+          replayState={replayPlaybackState}
+          isOptimalIntroPlaying={isInitialOptimalIntro && isReplayActive}
+          selectedRunLabel={activeRevealRunLabel}
+          isBestSelected={activeRevealRunId === "best"}
+          isYoursSelected={activeRevealRunId === playerId}
+          hasOwnSubmission={hasOwnSubmission}
+          canCycleRuns={revealRunOrder.length > 1}
+          bestSlot={revealBestSlot}
+          nextSlot={revealNextSlot}
+          yoursSlot={revealYoursSlot}
+          prevSlot={revealPrevSlot}
+          onSkipOptimalIntro={handleExitReplayToAllRoutes}
+          onReplayToggle={handleReplayToggle}
+          onReplayPrev={() => handleCycleRevealRun(-1)}
+          onReplayNext={() => handleCycleRevealRun(1)}
+          onReplayBest={() => handleSelectRevealRun("best")}
+          onReplayYours={() => {
+            if (hasOwnSubmission) handleSelectRevealRun(playerId);
+          }}
+          rightSlot={
+            !(isInitialOptimalIntro && isReplayActive) ? (
+              <div
+                id="reveal-controller-right-dock"
+                className="atlas-paper p-2 shadow-md"
+              >
+                <button
+                  id="reveal-next-round-button"
+                  type="button"
+                  onClick={handleNextRound}
+                  className="atlas-btn-primary py-2.5 px-4 text-xs sm:text-sm font-serif-atlas font-bold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                >
+                  <Play className="w-4 h-4 fill-current shrink-0" />
+                  <span>
+                    {room.currentRound >= room.totalRounds
+                      ? "Open Final Match Standings"
+                      : room.players.find((p) => p.id === playerId)?.isHost
+                        ? `Commence Round ${room.currentRound + 1} of ${room.totalRounds}`
+                        : `Ready for Round ${room.currentRound + 1}`}
+                  </span>
+                </button>
+              </div>
+            ) : undefined
+          }
         />
       )}
 
@@ -3471,40 +3512,24 @@ export default function PeregrinuGame() {
             world={wm}
             playerId={playerId}
             roundSpec={currentRoundSpec}
-            isCinematicPlaying={isCinematicPlaying}
+            isCinematicPlaying={isReplayActive}
+            isOptimalIntroPlaying={isInitialOptimalIntro && isReplayActive}
+            isReplayPaused={replayPlaybackState === "paused"}
             displayedJdn={displayedJdn}
             currentPolityId={polityId}
-            replayingPathId={replayingPathId}
             replayingPathLabel={replayingPathLabel}
             selectedPathId={selectedPathId}
             activeChronicleIndex={activeChronicleIdx}
-            onSelectPath={(pid) => {
-              setSelectedPathId(pid);
-              setActiveChronicleIdx(null);
-              const found = revealPaths.find((r) => r.id === pid);
-              if (found && found.points.length > 0) {
-                const lastP = found.points[found.points.length - 1];
-                setJourneyJdn(lastP.jdn);
-                setScoutJdn(null);
-              }
-            }}
-            onReplayPath={startPathReplay}
+            onReplayPath={(pid) => startPathReplay(pid, false)}
             onClickChronicleEntry={handleInspectChronicleEntry}
-            onSkipCinematic={() => {
-              setIsCinematicPlaying(false);
-              setFollowPawn(false);
-              setFloatingEvents([]);
-              const pts = replayDataRef.current.pts;
-              if (pts.length > 0) {
-                setJourneyJdn(pts[pts.length - 1].jdn);
-              }
-            }}
-            onNextRound={handleNextRound}
+            onExitReplayToAllRoutes={handleExitReplayToAllRoutes}
             onRematch={handleRematch}
             onExitToMenu={() => {
               setRoom(null);
               setSelection({ kind: "none" });
               setScoutJdn(null);
+              setIsInitialOptimalIntro(false);
+              setReplayPlaybackState("idle");
               initializedRoundKeyRef.current = "";
               revealTriggeredKeyRef.current = "";
             }}

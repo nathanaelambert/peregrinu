@@ -118,6 +118,8 @@ interface Globe3DProps {
     dist?: number;
   };
   zoomSignal?: { seq: number; delta: number };
+  /** Upward screen-space shift (in CSS px) for both the globe and the camera center, e.g. to clear the bottom controller */
+  verticalCenterOffsetPx?: number;
 
   onClickPlayer?: () => void;
   onClickCity?: (city: WorldCity) => void;
@@ -346,6 +348,7 @@ export default function Globe3D({
   onFollowChange,
   cameraFrameSignal,
   zoomSignal,
+  verticalCenterOffsetPx = 0,
   onClickPlayer,
   onClickCity,
   onClickCountry,
@@ -359,7 +362,12 @@ export default function Globe3D({
   const tooltipDivRef = useRef<HTMLDivElement | null>(null);
 
   const screenCityTargetsRef = useRef<
-    { city: WorldCity; x: number; y: number }[]
+    {
+      city: WorldCity;
+      x: number;
+      y: number;
+      labelBox: [number, number, number, number] | null;
+    }[]
   >([]);
   const polityLabelAnchorsRef = useRef<PolityLabelAnchor[]>([]);
   const screenPawnPosRef = useRef<{
@@ -400,6 +408,7 @@ export default function Globe3D({
     floatingEvents,
     selectedPathId,
     followPawn,
+    verticalCenterOffsetPx,
     onFollowChange,
     onClickPlayer,
     onClickCity,
@@ -436,6 +445,7 @@ export default function Globe3D({
     floatingEvents,
     selectedPathId,
     followPawn,
+    verticalCenterOffsetPx,
     onFollowChange,
     onClickPlayer,
     onClickCity,
@@ -523,6 +533,22 @@ export default function Globe3D({
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.002, 25);
+    let viewW = width;
+    let viewH = height;
+    let curViewOffsetY = Math.min(
+      Math.max(0, propsRef.current.verticalCenterOffsetPx || 0),
+      Math.round(height * 0.15)
+    );
+    const applyCameraProjection = (w: number, h: number, offsetY: number) => {
+      if (Math.abs(offsetY) > 0.05) {
+        camera.setViewOffset(w, h, 0, offsetY, w, h);
+      } else {
+        camera.clearViewOffset();
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+      }
+    };
+    applyCameraProjection(viewW, viewH, curViewOffsetY);
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -910,7 +936,77 @@ export default function Globe3D({
         }
       }
 
-      // 2. Player 3D Model Hit
+      // 2. City Name Label, 3D City Mesh & City Pin Hit (clicking a city's name ALWAYS selects it!)
+      if (pr.onClickCity && sr) {
+        let hitCity: WorldCity | null = null;
+
+        // 2a. Exact rendered city name label hit-box (with generous padding!)
+        for (const ct of screenCityTargetsRef.current) {
+          const lb = ct.labelBox;
+          if (
+            lb &&
+            localX >= lb[0] &&
+            localX <= lb[2] &&
+            localY >= lb[1] &&
+            localY <= lb[3]
+          ) {
+            hitCity = ct.city;
+            break;
+          }
+        }
+
+        // 2b. 3D City miniature mesh raycast
+        if (!hitCity) {
+          const cityMeshHits = raycaster.intersectObjects(
+            sr.cities3DGroup.children,
+            true
+          );
+          for (const hit of cityMeshHits) {
+            let cur: THREE.Object3D | null = hit.object;
+            while (cur) {
+              const mapped = sr.cityObjToCityMap.get(cur);
+              if (mapped && cur.visible) {
+                hitCity = mapped;
+                break;
+              }
+              cur = cur.parent;
+            }
+            if (hitCity) break;
+          }
+        }
+
+        // 2c. City pin screen-space proximity fallback (22px radius)
+        if (!hitCity) {
+          let bestPx = 22;
+          for (const ct of screenCityTargetsRef.current) {
+            const d = Math.hypot(localX - ct.x, localY - ct.y);
+            if (d <= bestPx) {
+              bestPx = d;
+              hitCity = ct.city;
+            }
+          }
+        }
+
+        if (hitCity) {
+          const cityName = getCityDisplayName(hitCity, pr.currentJdn);
+          const pid = pr.world.getCityOwnerAt(hitCity.id, pr.currentJdn);
+          const pName =
+            pid >= 0 && pr.world.polities[pid]
+              ? pr.world.polities[pid].name
+              : "Unclaimed Land";
+          const insideNote =
+            pr.showPawn3D && hitCity.id === pr.currentCityId
+              ? " · Traveler in city"
+              : "";
+          return {
+            kind: "city",
+            city: hitCity,
+            tooltip: `${cityName} (${pName})${insideNote} — Click to inspect city`,
+          };
+        }
+      }
+
+      // 3. Player 3D Model Hit (recenters camera on traveler without hiding city/country controls)
       const pawnLabel =
         lp.pawnState === "boat"
           ? "Sailing Vessel"
@@ -935,74 +1031,10 @@ export default function Globe3D({
             )
           : 999;
 
-        if (pawnMeshHits.length > 0 || dPawnPx <= 22) {
+        if (pawnMeshHits.length > 0 || dPawnPx <= 20) {
           return {
             kind: "player",
-            tooltip: `Traveler (${pawnLabel}) — Click to select`,
-          };
-        }
-      }
-
-      // 3. 3D City Object Hit
-      if (pr.onClickCity && sr) {
-        let hitCity: WorldCity | null = null;
-
-        const cityMeshHits = raycaster.intersectObjects(
-          sr.cities3DGroup.children,
-          true
-        );
-        for (const hit of cityMeshHits) {
-          let cur: THREE.Object3D | null = hit.object;
-          while (cur) {
-            const mapped = sr.cityObjToCityMap.get(cur);
-            if (mapped && cur.visible) {
-              hitCity = mapped;
-              break;
-            }
-            cur = cur.parent;
-          }
-          if (hitCity) break;
-        }
-
-        if (!hitCity) {
-          let bestPx = 19;
-          for (const ct of screenCityTargetsRef.current) {
-            const d = Math.hypot(localX - ct.x, localY - ct.y);
-            if (d <= bestPx) {
-              bestPx = d;
-              hitCity = ct.city;
-            }
-          }
-        }
-
-        if (hitCity) {
-          const cityName = getCityDisplayName(hitCity, pr.currentJdn);
-          if (
-            pr.onClickPlayer &&
-            pr.showPawn3D &&
-            hitCity.id === pr.currentCityId &&
-            pr.selectedCityId === hitCity.id &&
-            !pr.isPlayerSelected
-          ) {
-            return {
-              kind: "player",
-              tooltip: `Traveler in ${cityName} — Click to select traveler`,
-            };
-          }
-
-          const pid = pr.world.getCityOwnerAt(hitCity.id, pr.currentJdn);
-          const pName =
-            pid >= 0 && pr.world.polities[pid]
-              ? pr.world.polities[pid].name
-              : "Unclaimed Land";
-          const insideNote =
-            pr.showPawn3D && hitCity.id === pr.currentCityId
-              ? " · Traveler in city"
-              : "";
-          return {
-            kind: "city",
-            city: hitCity,
-            tooltip: `${cityName} (${pName})${insideNote} — Click to select city`,
+            tooltip: `Traveler (${pawnLabel}) — Click to recenter`,
           };
         }
       }
@@ -1218,8 +1250,14 @@ export default function Globe3D({
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
       const curDpr = Math.min(window.devicePixelRatio || 1, 2);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
+      viewW = w;
+      viewH = h;
+      const clampedOffset = Math.min(
+        Math.max(0, propsRef.current.verticalCenterOffsetPx || 0),
+        Math.round(h * 0.15)
+      );
+      curViewOffsetY = clampedOffset;
+      applyCameraProjection(w, h, curViewOffsetY);
       renderer.setSize(w, h);
       if (overlayCanvasRef.current) {
         overlayCanvasRef.current.width = Math.round(w * curDpr);
@@ -2038,6 +2076,27 @@ export default function Globe3D({
         .addScaledVector(camNorth, cosT)
         .normalize();
 
+      // Smoothly shift the globe & optical center upward when bottom controller is active
+      const curW = container.clientWidth || window.innerWidth;
+      const curH = container.clientHeight || window.innerHeight;
+      const targetOffsetY = Math.min(
+        Math.max(0, pr.verticalCenterOffsetPx || 0),
+        Math.round(curH * 0.15)
+      );
+      if (
+        Math.abs(curViewOffsetY - targetOffsetY) > 0.05 ||
+        curW !== viewW ||
+        curH !== viewH
+      ) {
+        viewW = curW;
+        viewH = curH;
+        curViewOffsetY += (targetOffsetY - curViewOffsetY) * 0.16;
+        if (Math.abs(curViewOffsetY - targetOffsetY) < 0.12) {
+          curViewOffsetY = targetOffsetY;
+        }
+        applyCameraProjection(viewW, viewH, curViewOffsetY);
+      }
+
       camera.position.copy(camPos);
       camera.up.copy(camUp);
       camera.lookAt(focusVec);
@@ -2434,9 +2493,13 @@ export default function Globe3D({
             octx2.fillText(txt, scr.x, scr.y);
           }
 
-          // C. 3D Cities Screen Hit Targets & Historical Labels
-          const cityHitTargets: { city: WorldCity; x: number; y: number }[] =
-            [];
+          // C. 3D Cities Screen Hit Targets & Historical Labels (with clickable name boxes!)
+          const cityHitTargets: {
+            city: WorldCity;
+            x: number;
+            y: number;
+            labelBox: [number, number, number, number] | null;
+          }[] = [];
           octx2.textAlign = "left";
           octx2.textBaseline = "middle";
 
@@ -2471,7 +2534,6 @@ export default function Globe3D({
               screenH
             );
             if (!scr.visible) continue;
-            cityHitTargets.push({ city, x: scr.x, y: scr.y });
 
             const displayCityName = getCityDisplayName(city, pr.currentJdn);
             const isSelCity = city.id === pr.selectedCityId;
@@ -2506,6 +2568,19 @@ export default function Globe3D({
               octx2.strokeText(displayCityName, lx, ly);
               octx2.fillStyle = isSelCity ? "#8b261d" : "#140e08";
               octx2.fillText(displayCityName, lx, ly);
+              cityHitTargets.push({
+                city,
+                x: scr.x,
+                y: scr.y,
+                labelBox: [cBox[0] - 5, cBox[1] - 4, cBox[2] + 5, cBox[3] + 4],
+              });
+            } else {
+              cityHitTargets.push({
+                city,
+                x: scr.x,
+                y: scr.y,
+                labelBox: null,
+              });
             }
           }
 
