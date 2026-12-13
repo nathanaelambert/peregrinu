@@ -1,11 +1,12 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import {
   Award,
+  ChevronLeft,
+  ChevronRight,
   Compass,
   Hourglass,
-  Play,
   RotateCcw,
   Ship,
   Square,
@@ -34,7 +35,6 @@ interface RevealOverlayProps {
   replayingPathLabel: string;
   selectedPathId: string | null;
   activeChronicleIndex: number | null;
-  onReplayPath: (id: string) => void;
   onClickChronicleEntry: (entry: ChronicleEntry, index: number) => void;
   onExitReplayToAllRoutes: () => void;
   onRematch: () => void;
@@ -54,12 +54,12 @@ export default function RevealOverlay({
   replayingPathLabel,
   selectedPathId,
   activeChronicleIndex,
-  onReplayPath,
   onClickChronicleEntry,
   onExitReplayToAllRoutes,
   onRematch,
   onExitToMenu,
 }: RevealOverlayProps) {
+  const [isFolded, setIsFolded] = useState(false);
   const isHost = Boolean(
     room.players.find((p) => p.id === playerId)?.isHost
   );
@@ -292,11 +292,32 @@ export default function RevealOverlay({
     world
   );
 
+  if (isFolded) {
+    return (
+      <button
+        id="reveal-record-expand-button"
+        type="button"
+        onClick={() => setIsFolded(false)}
+        className="pointer-events-auto fixed top-5 left-3 z-30 atlas-paper px-3 py-2 flex items-center gap-2 shadow-md hover:bg-[#ede0bf] transition cursor-pointer"
+        title={`Expand ${detailTitle}`}
+      >
+        <span
+          className="w-3 h-3 border border-[#23170e] shrink-0"
+          style={{ backgroundColor: detailColor }}
+        />
+        <span className="font-serif-atlas text-xs font-bold text-[#23170e] whitespace-nowrap">
+          {inspectedPlayerSub ? inspectedPlayerSub.playerName : "Optimal Route"}
+        </span>
+        <ChevronRight className="w-4 h-4 text-[#59432a] shrink-0" />
+      </button>
+    );
+  }
+
   return (
-    /* Right Sheet: Selected Trajectory Metrics & Interactive Chronicle (Left ledger removed — controller handles cycling!) */
+    /* Left Sheet: Selected Trajectory Metrics & Interactive Chronicle (foldable to the left; never overlaps right-side popups!) */
     <div
       id="reveal-record-panel"
-      className="pointer-events-auto fixed top-5 right-5 z-30 w-80 sm:w-96 atlas-paper p-4 max-h-[calc(100vh-14rem)] flex flex-col"
+      className="pointer-events-auto fixed top-5 left-5 z-30 w-80 sm:w-96 atlas-paper p-4 max-h-[calc(100vh-14rem)] flex flex-col"
     >
       <div
         id="reveal-record-header"
@@ -318,15 +339,14 @@ export default function RevealOverlay({
           </div>
         </div>
         <button
-          id="reveal-record-play-button"
+          id="reveal-record-fold-button"
           type="button"
-          onClick={() =>
-            onReplayPath(inspectedPlayerSub ? inspectedPlayerSub.playerId : "best")
-          }
-          className="atlas-btn px-2 py-1 text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+          onClick={() => setIsFolded(true)}
+          className="atlas-btn p-1.5 shrink-0 cursor-pointer"
+          title="Fold panel to the left"
+          aria-label="Fold expedition record panel to the left"
         >
-          <Play className="w-3 h-3 fill-current text-[#8b261d]" />
-          <span>Play</span>
+          <ChevronLeft className="w-4 h-4 text-[#23170e]" />
         </button>
       </div>
 

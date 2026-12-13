@@ -72,7 +72,8 @@ export type CountryVisibilityMode =
   | "all_highlighted"
   | "single_country_selected"
   | "single_country_only"
-  | "enclave_only";
+  | "enclave_only"
+  | "future_countries";
 
 interface Globe3DProps {
   world: WorldModel;
@@ -84,6 +85,8 @@ interface Globe3DProps {
   selectedPolityId: number | null;
   playerPolityId: number;
   allowedEnclaveRegions: Set<number> | null;
+  /** Optional custom per-region owner table (e.g. composite future countries when inspecting a city) */
+  overrideOwners?: Int16Array | null;
   highlightedRegionIds?: Set<number> | null;
   showSubRegionOutlines?: boolean;
 
@@ -125,6 +128,7 @@ interface Globe3DProps {
   onClickCity?: (city: WorldCity) => void;
   onClickCountry?: (polityId: number) => void;
   onClickRegion?: (regionId: number) => void;
+  onClickEmptyLand?: () => void;
   onClickEmpty?: () => void;
   onSelectPath?: (pathId: string) => void;
 }
@@ -324,6 +328,7 @@ export default function Globe3D({
   selectedPolityId,
   playerPolityId,
   allowedEnclaveRegions,
+  overrideOwners = null,
   highlightedRegionIds = null,
   showSubRegionOutlines = false,
   highlightedCityIds,
@@ -353,6 +358,7 @@ export default function Globe3D({
   onClickCity,
   onClickCountry,
   onClickRegion,
+  onClickEmptyLand,
   onClickEmpty,
   onSelectPath,
 }: Globe3DProps) {
@@ -388,6 +394,7 @@ export default function Globe3D({
     selectedPolityId,
     playerPolityId,
     allowedEnclaveRegions,
+    overrideOwners,
     highlightedRegionIds,
     showSubRegionOutlines,
     highlightedCityIds,
@@ -414,6 +421,7 @@ export default function Globe3D({
     onClickCity,
     onClickCountry,
     onClickRegion,
+    onClickEmptyLand,
     onClickEmpty,
     onSelectPath,
   });
@@ -425,6 +433,7 @@ export default function Globe3D({
     selectedPolityId,
     playerPolityId,
     allowedEnclaveRegions,
+    overrideOwners,
     highlightedRegionIds,
     showSubRegionOutlines,
     highlightedCityIds,
@@ -451,6 +460,7 @@ export default function Globe3D({
     onClickCity,
     onClickCountry,
     onClickRegion,
+    onClickEmptyLand,
     onClickEmpty,
     onSelectPath,
   };
@@ -504,15 +514,19 @@ export default function Globe3D({
     owners: Int16Array,
     visMode: CountryVisibilityMode,
     playerPid: number,
+    selectedPid: number | null,
     enclaveSet: Set<number> | null
   ): boolean => {
-    if (
-      visMode === "all_highlighted" ||
-      visMode === "single_country_selected"
-    ) {
+    if (visMode === "all_highlighted") {
       return true;
     }
     const own = owners[rid];
+    if (visMode === "future_countries") {
+      return own > 0;
+    }
+    if (visMode === "single_country_selected") {
+      return own > 0 && selectedPid !== null && own === selectedPid;
+    }
     if (visMode === "single_country_only") {
       return own > 0 && own === playerPid;
     }
@@ -873,6 +887,7 @@ export default function Globe3D({
       | { kind: "path"; pathId: string; tooltip: string }
       | { kind: "region"; regionId: number; tooltip: string }
       | { kind: "country"; polityId: number; tooltip: string }
+      | { kind: "empty_land"; tooltip: string }
       | null;
 
     const resolveHitAtClientPos = (
@@ -900,7 +915,77 @@ export default function Globe3D({
       const sr = sceneRefs.current;
       const lp = livePawnRef.current;
 
-      // 1. Reveal Path Polylines (when comparing routes in reveal mode)
+      // 1. City Name Label, 3D City Mesh & City Pin Hit (clicking a city's name ALWAYS selects it!)
+      if (pr.onClickCity && sr) {
+        let hitCity: WorldCity | null = null;
+
+        // 1a. Exact rendered city name label hit-box (with generous padding!)
+        for (const ct of screenCityTargetsRef.current) {
+          const lb = ct.labelBox;
+          if (
+            lb &&
+            localX >= lb[0] &&
+            localX <= lb[2] &&
+            localY >= lb[1] &&
+            localY <= lb[3]
+          ) {
+            hitCity = ct.city;
+            break;
+          }
+        }
+
+        // 1b. 3D City miniature mesh raycast
+        if (!hitCity) {
+          const cityMeshHits = raycaster.intersectObjects(
+            sr.cities3DGroup.children,
+            true
+          );
+          for (const hit of cityMeshHits) {
+            let cur: THREE.Object3D | null = hit.object;
+            while (cur) {
+              const mapped = sr.cityObjToCityMap.get(cur);
+              if (mapped && cur.visible) {
+                hitCity = mapped;
+                break;
+              }
+              cur = cur.parent;
+            }
+            if (hitCity) break;
+          }
+        }
+
+        // 1c. City pin screen-space proximity fallback (22px radius)
+        if (!hitCity) {
+          let bestPx = 22;
+          for (const ct of screenCityTargetsRef.current) {
+            const d = Math.hypot(localX - ct.x, localY - ct.y);
+            if (d <= bestPx) {
+              bestPx = d;
+              hitCity = ct.city;
+            }
+          }
+        }
+
+        if (hitCity) {
+          const cityName = getCityDisplayName(hitCity, pr.currentJdn);
+          const pid = pr.world.getCityOwnerAt(hitCity.id, pr.currentJdn);
+          const pName =
+            pid >= 0 && pr.world.polities[pid]
+              ? pr.world.polities[pid].name
+              : "Unclaimed Land";
+          const insideNote =
+            pr.showPawn3D && hitCity.id === pr.currentCityId
+              ? " · Traveler in city"
+              : "";
+          return {
+            kind: "city",
+            city: hitCity,
+            tooltip: `${cityName} (${pName})${insideNote} — Click to inspect city`,
+          };
+        }
+      }
+
+      // 2. Reveal Path Polylines (when comparing routes in reveal mode)
       if (
         !pr.isReplayPlaying &&
         pr.revealPaths &&
@@ -932,76 +1017,6 @@ export default function Globe3D({
             kind: "path",
             pathId: bestPath.id,
             tooltip: `${bestPath.label} — Click to inspect route`,
-          };
-        }
-      }
-
-      // 2. City Name Label, 3D City Mesh & City Pin Hit (clicking a city's name ALWAYS selects it!)
-      if (pr.onClickCity && sr) {
-        let hitCity: WorldCity | null = null;
-
-        // 2a. Exact rendered city name label hit-box (with generous padding!)
-        for (const ct of screenCityTargetsRef.current) {
-          const lb = ct.labelBox;
-          if (
-            lb &&
-            localX >= lb[0] &&
-            localX <= lb[2] &&
-            localY >= lb[1] &&
-            localY <= lb[3]
-          ) {
-            hitCity = ct.city;
-            break;
-          }
-        }
-
-        // 2b. 3D City miniature mesh raycast
-        if (!hitCity) {
-          const cityMeshHits = raycaster.intersectObjects(
-            sr.cities3DGroup.children,
-            true
-          );
-          for (const hit of cityMeshHits) {
-            let cur: THREE.Object3D | null = hit.object;
-            while (cur) {
-              const mapped = sr.cityObjToCityMap.get(cur);
-              if (mapped && cur.visible) {
-                hitCity = mapped;
-                break;
-              }
-              cur = cur.parent;
-            }
-            if (hitCity) break;
-          }
-        }
-
-        // 2c. City pin screen-space proximity fallback (22px radius)
-        if (!hitCity) {
-          let bestPx = 22;
-          for (const ct of screenCityTargetsRef.current) {
-            const d = Math.hypot(localX - ct.x, localY - ct.y);
-            if (d <= bestPx) {
-              bestPx = d;
-              hitCity = ct.city;
-            }
-          }
-        }
-
-        if (hitCity) {
-          const cityName = getCityDisplayName(hitCity, pr.currentJdn);
-          const pid = pr.world.getCityOwnerAt(hitCity.id, pr.currentJdn);
-          const pName =
-            pid >= 0 && pr.world.polities[pid]
-              ? pr.world.polities[pid].name
-              : "Unclaimed Land";
-          const insideNote =
-            pr.showPawn3D && hitCity.id === pr.currentCityId
-              ? " · Traveler in city"
-              : "";
-          return {
-            kind: "city",
-            city: hitCity,
-            tooltip: `${cityName} (${pName})${insideNote} — Click to inspect city`,
           };
         }
       }
@@ -1053,7 +1068,11 @@ export default function Globe3D({
 
           const rid = pr.world.findRegionAt(clickLng, clickLat);
           if (rid >= 0) {
-            const owners = pr.world.getOwnersAtJdn(pr.currentJdn);
+            const owners =
+              pr.countryVisibilityMode === "future_countries" &&
+              pr.overrideOwners
+                ? pr.overrideOwners
+                : pr.world.getOwnersAtJdn(pr.currentJdn);
             const pid = owners[rid];
             const pName =
               pid >= 0 && pr.world.polities[pid]
@@ -1077,6 +1096,7 @@ export default function Globe3D({
                 owners,
                 pr.countryVisibilityMode,
                 pr.playerPolityId,
+                pr.selectedPolityId,
                 pr.allowedEnclaveRegions
               )
             ) {
@@ -1084,6 +1104,13 @@ export default function Globe3D({
                 kind: "country",
                 polityId: pid,
                 tooltip: `${pName} — Click to select country`,
+              };
+            }
+
+            if (pr.onClickEmptyLand) {
+              return {
+                kind: "empty_land",
+                tooltip: "",
               };
             }
           }
@@ -1123,7 +1150,7 @@ export default function Globe3D({
           return;
         }
         const hit = resolveHitAtClientPos(e.clientX, e.clientY);
-        if (hit) {
+        if (hit && hit.tooltip) {
           dom.style.cursor = "pointer";
           if (tooltipDivRef.current) {
             tooltipDivRef.current.textContent = hit.tooltip;
@@ -1215,6 +1242,8 @@ export default function Globe3D({
               pr.onClickRegion(hit.regionId);
             } else if (hit.kind === "country" && pr.onClickCountry) {
               pr.onClickCountry(hit.polityId);
+            } else if (hit.kind === "empty_land" && pr.onClickEmptyLand) {
+              pr.onClickEmptyLand();
             }
           } else if (pr.onClickEmpty) {
             pr.onClickEmpty();
@@ -2198,10 +2227,18 @@ export default function Globe3D({
           const isBoat = lp.pawnState === "boat";
           const owners = pr.world.getOwnersAtJdn(pr.currentJdn);
           const candidateRingIds = new Set<number>(visibleCityIds);
-          if (pr.destCityId !== null && pr.world.cities[pr.destCityId]) {
+          if (
+            pr.destCityId !== null &&
+            pr.world.cities[pr.destCityId] &&
+            visibleCityIds.has(pr.destCityId)
+          ) {
             candidateRingIds.add(pr.destCityId);
           }
-          if (pr.currentCityId !== null && pr.world.cities[pr.currentCityId]) {
+          if (
+            pr.currentCityId !== null &&
+            pr.world.cities[pr.currentCityId] &&
+            visibleCityIds.has(pr.currentCityId)
+          ) {
             candidateRingIds.add(pr.currentCityId);
           }
 
@@ -2770,7 +2807,10 @@ export default function Globe3D({
     const sr = sceneRefs.current;
     if (!sr) return;
 
-    const owners = world.getOwnersAtJdn(currentJdn);
+    const owners =
+      countryVisibilityMode === "future_countries" && overrideOwners
+        ? overrideOwners
+        : world.getOwnersAtJdn(currentJdn);
     const colArr = sr.regionsColorAttr.array as Float32Array;
     const regionVis = new Uint8Array(world.regions.length);
 
@@ -2821,6 +2861,7 @@ export default function Globe3D({
         owners,
         countryVisibilityMode,
         playerPolityId,
+        selectedPolityId,
         allowedEnclaveRegions
       );
       regionVis[rid] = vis ? 1 : 0;
@@ -3040,6 +3081,7 @@ export default function Globe3D({
     selectedPolityId,
     playerPolityId,
     allowedEnclaveRegions,
+    overrideOwners,
     highlightedRegionIds,
     showSubRegionOutlines,
   ]);
@@ -3089,8 +3131,7 @@ export default function Globe3D({
       <div
         id="globe-hover-tooltip"
         ref={tooltipDivRef}
-        className="pointer-events-none fixed top-0 left-0 z-50 atlas-paper-subtle px-2.5 py-1 text-xs font-serif-atlas font-semibold text-[#23170e] border border-[#6e5638] shadow-md whitespace-nowrap transition-opacity duration-75"
-        style={{ opacity: 0 }}
+        className="pointer-events-none fixed top-0 left-0 z-50 atlas-paper-subtle px-2.5 py-1 text-xs font-serif-atlas font-semibold text-[#23170e] border border-[#6e5638] shadow-md whitespace-nowrap opacity-0 transition-opacity duration-75"
       />
       {radialMenuContent && (
         <div

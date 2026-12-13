@@ -69,6 +69,7 @@ import { SettleEventCandidate, WorldModel } from "@/lib/worldModel";
 type InspectSelection =
   | { kind: "city"; cityId: number }
   | { kind: "country"; polityId: number }
+  | { kind: "world" }
   | { kind: "none" };
 
 interface JourneySnapshot {
@@ -1501,9 +1502,12 @@ export default function PeregrinuGame() {
       return;
     }
 
-    pushUndoSnapshot();
+    if (wasSea || playerMode !== "wander") {
+      pushUndoSnapshot();
+    }
     setScoutJdn(null);
     setIsHoveringSettle(false);
+    setSelection({ kind: "none" });
 
     const finalizeWander = (rawLat: number, rawLng: number) => {
       const validPt = wm.findNearestAuthorizedPoint(
@@ -1616,9 +1620,12 @@ export default function PeregrinuGame() {
       return;
     }
 
-    pushUndoSnapshot();
+    if (wasLand || playerMode !== "sail") {
+      pushUndoSnapshot();
+    }
     setScoutJdn(null);
     setIsHoveringSettle(false);
+    setSelection({ kind: "none" });
 
     const finalizeSail = (waterLat: number, waterLng: number) => {
       if (wasLand && city) {
@@ -1702,6 +1709,7 @@ export default function PeregrinuGame() {
 
     setScoutJdn(null);
     setIsHoveringSettle(false);
+    setSelection({ kind: "none" });
 
     const finalizeSettleMode = (targetLat: number, targetLng: number) => {
       ph.lat = targetLat;
@@ -2340,20 +2348,76 @@ export default function PeregrinuGame() {
     handleCityArrival,
   ]);
 
-  // Visibility modes (player is ALWAYS active; inspecting a country highlights it without deselecting player!)
+  // Visibility modes (player is ALWAYS active; inspecting a country or city filters the map cleanly!)
+  // 1. Sail -> current country only + port cities
+  // 2. Wander -> current landmass (enclave) of current country + its cities
+  // 3. Settle -> full current world map (every country) + only current city
+  // 4. Country selected -> hide every other country + show all cities in that country
+  // 5. City selected -> show all countries this city will belong to in the future (based on current date)
   const countryVisibilityMode = useMemo<CountryVisibilityMode>(() => {
-    if (!room || room.status !== "playing") return "all_highlighted";
+    if (room?.status === "finished") {
+      return "all_highlighted";
+    }
+    if (selection.kind === "world") return "all_highlighted";
     if (selection.kind === "country") return "single_country_selected";
+    if (selection.kind === "city") return "future_countries";
+    if (!room || room.status !== "playing") return "all_highlighted";
     if (playerMode === "wander") return "enclave_only";
     if (playerMode === "sail") return "single_country_only";
     return "all_highlighted";
   }, [room, selection, playerMode]);
+
+  // Composite owner table when a city is selected: shows every country that city will belong to from displayedJdn onward!
+  const cityFutureOwners = useMemo<Int16Array | null>(() => {
+    if (!world || selection.kind !== "city") return null;
+    if (room?.status === "finished") return null;
+    const wm = world.world;
+    const history = wm.getCitySovereigntyHistory(selection.cityId);
+    const futureEras = history.filter((e) => e.endJdn >= displayedJdn);
+    const out = new Int16Array(wm.regions.length);
+    out.fill(-1);
+    if (futureEras.length === 0) return out;
+
+    const nowOwners = wm.getOwnersAtJdn(displayedJdn);
+    const futurePids = new Set<number>();
+    for (const era of futureEras) {
+      if (era.polityId > 0) futurePids.add(era.polityId);
+    }
+
+    // Pass 1: Paint every future polity that already exists on the map at displayedJdn
+    const paintedPids = new Set<number>();
+    for (let rid = 0; rid < nowOwners.length; rid++) {
+      const pid = nowOwners[rid];
+      if (pid > 0 && futurePids.has(pid)) {
+        out[rid] = pid;
+        paintedPids.add(pid);
+      }
+    }
+
+    // Pass 2: For future polities that do not exist yet at displayedJdn (e.g. successor / independent states),
+    // paint their borders at the date this city joins them into any currently hidden regions!
+    for (const era of futureEras) {
+      if (era.polityId <= 0 || paintedPids.has(era.polityId)) continue;
+      const eraOwners = wm.getOwnersAtJdn(era.startJdn);
+      for (let rid = 0; rid < eraOwners.length; rid++) {
+        if (eraOwners[rid] === era.polityId && out[rid] === -1) {
+          out[rid] = era.polityId;
+        }
+      }
+      paintedPids.add(era.polityId);
+    }
+
+    return out;
+  }, [world, selection, room?.status, displayedJdn]);
 
   const highlightedCityIds = useMemo<Set<number>>(() => {
     const set = new Set<number>();
     if (!world) return set;
     const wm = world.world;
 
+    if (room?.status === "finished") return set;
+
+    // 4. Clicking one country -> show ALL cities in that country (and no others)
     if (selection.kind === "country") {
       const owners = wm.getOwnersAtJdn(displayedJdn);
       for (const c of wm.cities) {
@@ -2364,6 +2428,17 @@ export default function PeregrinuGame() {
           set.add(c.id);
         }
       }
+      return set;
+    }
+
+    // 5. Clicking a city -> show only that city (so its future countries stand out clearly)
+    if (selection.kind === "city") {
+      set.add(selection.cityId);
+      return set;
+    }
+
+    // 7. Clicking empty continent/land in wander or sail -> show all countries (only current city)
+    if (selection.kind === "world") {
       if (room?.status === "playing" && currentCityId !== null) {
         set.add(currentCityId);
       }
@@ -2373,6 +2448,8 @@ export default function PeregrinuGame() {
     if (!room || room.status !== "playing") return set;
 
     const owners = wm.getOwnersAtJdn(displayedJdn);
+
+    // 2. Clicking Wander -> show cities on the current landmass (enclave) of the current country
     if (playerMode === "wander") {
       for (const c of wm.cities) {
         if (c.foundedJdn !== null && displayedJdn < c.foundedJdn) continue;
@@ -2384,6 +2461,8 @@ export default function PeregrinuGame() {
       if (currentCityId !== null) set.add(currentCityId);
       return set;
     }
+
+    // 1. Clicking Sail -> only show port cities of the current country
     if (playerMode === "sail") {
       for (const c of wm.cities) {
         if (
@@ -2394,19 +2473,16 @@ export default function PeregrinuGame() {
           set.add(c.id);
         }
       }
-      if (currentCityId !== null) set.add(currentCityId);
+      if (currentCityId !== null && wm.cities[currentCityId]?.isPort) {
+        set.add(currentCityId);
+      }
       return set;
     }
-    // Settle mode: keep current city + destination + current realm cities visible & clickable!
-    for (const c of wm.cities) {
-      if (
-        owners[c.regionId] === polityId &&
-        (c.foundedJdn === null || displayedJdn >= c.foundedJdn)
-      ) {
-        set.add(c.id);
-      }
+
+    // 3. Clicking Settle -> show current world map without showing any city other than the current one
+    if (currentCityId !== null) {
+      set.add(currentCityId);
     }
-    if (currentCityId !== null) set.add(currentCityId);
     return set;
   }, [
     world,
@@ -2431,23 +2507,42 @@ export default function PeregrinuGame() {
   );
 
   const handleSelectCity = useCallback(
-    (city: WorldCity) => {
+    (city: WorldCity, moveCamera: boolean = true) => {
       setSelection({ kind: "city", cityId: city.id });
-      frameCamera(city.lat, city.lng, 1.15, false);
+      if (moveCamera) {
+        frameCamera(city.lat, city.lng, 1.65, false);
+      }
     },
     [frameCamera]
   );
 
   const handleSelectCountry = useCallback(
-    (pId: number) => {
+    (pId: number, moveCamera: boolean = true) => {
       if (!world || pId <= 0) return;
+      const wm = world.world;
+      let targetJdn = displayedJdn;
+      if (wm.getPolityRegionIdsAt(pId, targetJdn).length === 0) {
+        const pol = wm.polities[pId];
+        if (pol) {
+          targetJdn = pol.firstJdn;
+          if (!room || room.status === "lobby") {
+            setPreviewJdn(targetJdn);
+          } else if (room.status === "playing") {
+            setScoutJdn(targetJdn === journeyJdn ? null : targetJdn);
+          } else if (room.status === "reveal") {
+            setJourneyJdn(targetJdn);
+          }
+        }
+      }
       setSelection({ kind: "country", polityId: pId });
-      const kf = world.world.computePolityCameraFrame(pId, displayedJdn);
-      if (kf) {
-        frameCamera(kf.centerLat, kf.centerLng, kf.cameraDist, false);
+      if (moveCamera) {
+        const kf = wm.computePolityCameraFrame(pId, targetJdn);
+        if (kf) {
+          frameCamera(kf.centerLat, kf.centerLng, kf.cameraDist, false);
+        }
       }
     },
-    [world, displayedJdn, frameCamera]
+    [world, displayedJdn, room, journeyJdn, frameCamera]
   );
 
   const handleInspectChronicleEntry = useCallback(
@@ -2896,6 +2991,7 @@ export default function PeregrinuGame() {
             ? currentEnclaveRegions
             : null
         }
+        overrideOwners={cityFutureOwners}
         highlightedCityIds={highlightedCityIds}
         selectedCityId={selectedCityId}
         currentCityId={
@@ -2939,8 +3035,18 @@ export default function PeregrinuGame() {
             : 0
         }
         onClickPlayer={handleRecenterPlayer}
-        onClickCity={handleSelectCity}
-        onClickCountry={handleSelectCountry}
+        onClickCity={(city) => handleSelectCity(city, false)}
+        onClickCountry={(pid) => handleSelectCountry(pid, false)}
+        onClickEmptyLand={() => {
+          if (
+            room?.status === "playing" &&
+            (playerMode === "wander" || playerMode === "sail")
+          ) {
+            setSelection({ kind: "world" });
+          } else {
+            setSelection({ kind: "none" });
+          }
+        }}
         onClickEmpty={() => setSelection({ kind: "none" })}
         onSelectPath={(pid) => {
           setSelectedPathId(pid);
@@ -3520,7 +3626,6 @@ export default function PeregrinuGame() {
             replayingPathLabel={replayingPathLabel}
             selectedPathId={selectedPathId}
             activeChronicleIndex={activeChronicleIdx}
-            onReplayPath={(pid) => startPathReplay(pid, false)}
             onClickChronicleEntry={handleInspectChronicleEntry}
             onExitReplayToAllRoutes={handleExitReplayToAllRoutes}
             onRematch={handleRematch}

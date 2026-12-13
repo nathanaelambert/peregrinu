@@ -1,12 +1,29 @@
 ## Future Updates
 1. The client polls the room every 2s or so. This should be changed where the client establishes a websocket with the room instead.
 2. Pressing "Begin Solo Expedition" takes a surprisingly long time. 
-3.  It is difficult to visualize how exactly each Historical event affects each country.
 
+3. It is difficult to visualize how exactly each Historical event affects a given country. 
 
-## 2026 Dec 09 06:30 - History Book
+4. ![clip land](image-11.png). The replay "optimal" cheats and clips through land while sailing. 
 
+## 2026 Dec  - History Book
+1. In the city popup: Remove the "belongs to land ({date})..." card.
+2. In the city popup: Filter the "Sovereignity List" to hide past countries (prior to the current date). **Principle: Exploration in a round only happens in the timeframe after the start of round date**.
+3. In the country popup: filter "Wars, treaties & border shifts" to hide past treaties (prior to the current date).
+4. In the country popup: when clicking a city in "cities in {country}", do not select the city. Just zoom to it.
 
+## 2026 Dec 13 ?? - Empty Cities
+A lot of cities are missing and must be introduced into the game to capture historical region changes. For instance there is not enough cities in the netherland to capture the details of austrian occupation in the early 19th century. Empty lands are also a very important exploration area. Right now the swiss region of valais is correctly represented as not part of szitzerland in 1804. It appears to belong to nothing. The Valais Republic is missing. And there is no city like Sion to include that in the game. 
+
+## 2026 Dec 13 10:07 - Selection
+1. Clicking "Sail" must hide every country except the current one and only show the port cities.
+2. Clicking "Wander" must hide everything except the current landmass of the current country and show cities.
+3. Clicking "Settle" must show the current world map with every country without showing other cities than the current one. 
+4. Clicking one country must hide every other countries and show all the cities in the country.
+5. Clicking a city must show all the countries that this city will belong to in the future (based on the current date).
+6. **Principle: Selecting something on the map must not trigger camera motion. Selecting something from a popup might trigger a camera motion.** When selecting a country/or a city on the map, do not move the camera.
+7. When in wander or sail mode. Clicking the empty continent/land must deselect the current country/city and show all the countries.
+8. The "Optical Historical Mode" panel must be to the left as to not overlap with country and city popups. In replay mode. Countries and cities must still be selectable/hidden/deselectable like in other modes. Remove the "Play" button from the panel. Make it foldable/expandable to the left. 
 ## 2026 Dec 09 05:03 - Interaction Update
 1. Cities are difficult to select. Clicking their name should select them. 
 2. The settlement preview is confusing: the preview brakes a fundamental principle of UI: hover must shows what will happen, clic must lock it in. Here we can see what will happen before clicking even with no hovering and when exiting settle mode it feels like we are backtracking one step (as it was just a preview). This must be fixed.
