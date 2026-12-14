@@ -193,6 +193,7 @@ export default function PeregrinuGame() {
   });
   const [playerMode, setPlayerMode] = useState<ControllerPlayerMode>("wander");
   const [isHoveringSettle, setIsHoveringSettle] = useState<boolean>(false);
+  const [hoveredEventJdn, setHoveredEventJdn] = useState<number | null>(null);
 
   const [daysElapsed, setDaysElapsed] = useState<number>(0);
   const [landKm, setLandKm] = useState<number>(0);
@@ -350,8 +351,9 @@ export default function PeregrinuGame() {
     return world.world.getNextSettleEventForPolity(polityId, journeyJdn);
   }, [world, polityId, journeyJdn]);
 
-  // Hover = preview, Click = commit! Settle mode stays strictly on journeyJdn until hovered!
+  // Hover = preview, Click = commit! Settle mode & popup event hovers preview cleanly without mutating journeyJdn!
   const displayedJdn = useMemo(() => {
+    if (hoveredEventJdn !== null) return hoveredEventJdn;
     if (!room || room.status === "lobby") return previewJdn;
     if (
       room.status === "playing" &&
@@ -364,6 +366,7 @@ export default function PeregrinuGame() {
     if (scoutJdn !== null) return scoutJdn;
     return journeyJdn;
   }, [
+    hoveredEventJdn,
     room,
     previewJdn,
     scoutJdn,
@@ -2349,66 +2352,25 @@ export default function PeregrinuGame() {
   ]);
 
   // Visibility modes (player is ALWAYS active; inspecting a country or city filters the map cleanly!)
+  // Hovering an event in Country/City popup shows ALL country borders (same as settling).
   // 1. Sail -> current country only + port cities
   // 2. Wander -> current landmass (enclave) of current country + its cities
   // 3. Settle -> full current world map (every country) + only current city
   // 4. Country selected -> hide every other country + show all cities in that country
-  // 5. City selected -> show all countries this city will belong to in the future (based on current date)
+  // 5. City selected -> show only that city's current country on the map + that city
   const countryVisibilityMode = useMemo<CountryVisibilityMode>(() => {
+    if (hoveredEventJdn !== null) return "all_highlighted";
     if (room?.status === "finished") {
       return "all_highlighted";
     }
     if (selection.kind === "world") return "all_highlighted";
     if (selection.kind === "country") return "single_country_selected";
-    if (selection.kind === "city") return "future_countries";
+    if (selection.kind === "city") return "single_country_selected";
     if (!room || room.status !== "playing") return "all_highlighted";
     if (playerMode === "wander") return "enclave_only";
     if (playerMode === "sail") return "single_country_only";
     return "all_highlighted";
-  }, [room, selection, playerMode]);
-
-  // Composite owner table when a city is selected: shows every country that city will belong to from displayedJdn onward!
-  const cityFutureOwners = useMemo<Int16Array | null>(() => {
-    if (!world || selection.kind !== "city") return null;
-    if (room?.status === "finished") return null;
-    const wm = world.world;
-    const history = wm.getCitySovereigntyHistory(selection.cityId);
-    const futureEras = history.filter((e) => e.endJdn >= displayedJdn);
-    const out = new Int16Array(wm.regions.length);
-    out.fill(-1);
-    if (futureEras.length === 0) return out;
-
-    const nowOwners = wm.getOwnersAtJdn(displayedJdn);
-    const futurePids = new Set<number>();
-    for (const era of futureEras) {
-      if (era.polityId > 0) futurePids.add(era.polityId);
-    }
-
-    // Pass 1: Paint every future polity that already exists on the map at displayedJdn
-    const paintedPids = new Set<number>();
-    for (let rid = 0; rid < nowOwners.length; rid++) {
-      const pid = nowOwners[rid];
-      if (pid > 0 && futurePids.has(pid)) {
-        out[rid] = pid;
-        paintedPids.add(pid);
-      }
-    }
-
-    // Pass 2: For future polities that do not exist yet at displayedJdn (e.g. successor / independent states),
-    // paint their borders at the date this city joins them into any currently hidden regions!
-    for (const era of futureEras) {
-      if (era.polityId <= 0 || paintedPids.has(era.polityId)) continue;
-      const eraOwners = wm.getOwnersAtJdn(era.startJdn);
-      for (let rid = 0; rid < eraOwners.length; rid++) {
-        if (eraOwners[rid] === era.polityId && out[rid] === -1) {
-          out[rid] = era.polityId;
-        }
-      }
-      paintedPids.add(era.polityId);
-    }
-
-    return out;
-  }, [world, selection, room?.status, displayedJdn]);
+  }, [hoveredEventJdn, room, selection, playerMode]);
 
   const highlightedCityIds = useMemo<Set<number>>(() => {
     const set = new Set<number>();
@@ -2416,6 +2378,14 @@ export default function PeregrinuGame() {
     const wm = world.world;
 
     if (room?.status === "finished") return set;
+
+    // Hovering an event in Country/City popup: show all country borders cleanly (same as Settle!)
+    if (hoveredEventJdn !== null) {
+      if (room?.status === "playing" && currentCityId !== null) {
+        set.add(currentCityId);
+      }
+      return set;
+    }
 
     // 4. Clicking one country -> show ALL cities in that country (and no others)
     if (selection.kind === "country") {
@@ -2431,7 +2401,7 @@ export default function PeregrinuGame() {
       return set;
     }
 
-    // 5. Clicking a city -> show only that city (so its future countries stand out clearly)
+    // 6. Clicking a city -> show only that city (with its current country on the map)
     if (selection.kind === "city") {
       set.add(selection.cityId);
       return set;
@@ -2487,6 +2457,7 @@ export default function PeregrinuGame() {
   }, [
     world,
     room,
+    hoveredEventJdn,
     selection,
     displayedJdn,
     playerMode,
@@ -2496,8 +2467,14 @@ export default function PeregrinuGame() {
   ]);
 
   const selectedCityId = selection.kind === "city" ? selection.cityId : null;
-  const selectedPolityId =
-    selection.kind === "country" ? selection.polityId : null;
+  const mapSelectedPolityId = useMemo<number | null>(() => {
+    if (selection.kind === "country") return selection.polityId;
+    if (selection.kind === "city" && world) {
+      const pid = world.world.getCityOwnerAt(selection.cityId, displayedJdn);
+      return pid > 0 ? pid : null;
+    }
+    return null;
+  }, [selection, world, displayedJdn]);
 
   const selectedCityHasSmoke = Boolean(
     room?.status === "playing" &&
@@ -2937,8 +2914,8 @@ export default function PeregrinuGame() {
   const selectedCityObj =
     selectedCityId !== null ? wm.cities[selectedCityId] : null;
   const selectedCountryObj =
-    selectedPolityId !== null && selectedPolityId > 0
-      ? wm.polities[selectedPolityId]
+    selection.kind === "country" && selection.polityId > 0
+      ? wm.polities[selection.polityId]
       : null;
 
   const showStartPin = Boolean(
@@ -2984,14 +2961,13 @@ export default function PeregrinuGame() {
         mode={room?.mode || selectedMode}
         livePawnRef={livePawnRef}
         countryVisibilityMode={countryVisibilityMode}
-        selectedPolityId={selectedPolityId}
+        selectedPolityId={mapSelectedPolityId}
         playerPolityId={!room || room.status === "lobby" ? 0 : polityId}
         allowedEnclaveRegions={
           countryVisibilityMode === "enclave_only"
             ? currentEnclaveRegions
             : null
         }
-        overrideOwners={cityFutureOwners}
         highlightedCityIds={highlightedCityIds}
         selectedCityId={selectedCityId}
         currentCityId={
@@ -3149,7 +3125,10 @@ export default function PeregrinuGame() {
               <div className="flex items-center gap-1 text-[10px] text-[#7a644b] uppercase tracking-wider font-bold">
                 <Calendar className="w-3 h-3 text-[#8b261d]" />
                 <span>
-                  {playerMode === "settle" && isHoveringSettle && nextSettleEvent
+                  {hoveredEventJdn !== null ||
+                  (playerMode === "settle" &&
+                    isHoveringSettle &&
+                    nextSettleEvent)
                     ? "Event Preview"
                     : scoutJdn !== null
                       ? "Inspecting Date"
@@ -3370,14 +3349,20 @@ export default function PeregrinuGame() {
           city={selectedCityObj}
           world={wm}
           displayedJdn={displayedJdn}
+          roundStartJdn={
+            !room || room.status === "lobby"
+              ? previewJdn
+              : currentRoundSpec?.startJdn ?? journeyJdn
+          }
+          currentDateJdn={
+            !room || room.status === "lobby" ? previewJdn : journeyJdn
+          }
+          onHoverEventJdn={setHoveredEventJdn}
           onSelectCountry={handleSelectCountry}
-          onInspectJdn={(targetJdn) => {
-            if (!room || room.status === "lobby") setPreviewJdn(targetJdn);
-            else if (room.status === "playing")
-              setScoutJdn(targetJdn === journeyJdn ? null : targetJdn);
-            else setJourneyJdn(targetJdn);
+          onClose={() => {
+            setHoveredEventJdn(null);
+            setSelection({ kind: "none" });
           }}
-          onClose={() => setSelection({ kind: "none" })}
         />
       )}
 
@@ -3387,14 +3372,20 @@ export default function PeregrinuGame() {
           polity={selectedCountryObj}
           world={wm}
           displayedJdn={displayedJdn}
-          onSelectCity={handleSelectCity}
-          onInspectJdn={(targetJdn) => {
-            if (!room || room.status === "lobby") setPreviewJdn(targetJdn);
-            else if (room.status === "playing")
-              setScoutJdn(targetJdn === journeyJdn ? null : targetJdn);
-            else setJourneyJdn(targetJdn);
+          roundStartJdn={
+            !room || room.status === "lobby"
+              ? previewJdn
+              : currentRoundSpec?.startJdn ?? journeyJdn
+          }
+          currentDateJdn={
+            !room || room.status === "lobby" ? previewJdn : journeyJdn
+          }
+          onHoverEventJdn={setHoveredEventJdn}
+          onFocusCity={(city) => frameCamera(city.lat, city.lng, 1.15, false)}
+          onClose={() => {
+            setHoveredEventJdn(null);
+            setSelection({ kind: "none" });
           }}
-          onClose={() => setSelection({ kind: "none" })}
         />
       )}
 

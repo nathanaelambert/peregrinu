@@ -1,12 +1,17 @@
 "use client";
 
-import React, { useMemo } from "react";
-import { Anchor, ExternalLink, Landmark, MapPin, X } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
-  formatAtlasDate,
-  formatShortAtlasDate,
-  getCityDisplayName,
-} from "@/lib/geography";
+  Anchor,
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  MapPin,
+  X,
+} from "lucide-react";
+import { formatAtlasDate, getCityDisplayName } from "@/lib/geography";
 import { WorldCity } from "@/lib/types";
 import { WorldModel } from "@/lib/worldModel";
 
@@ -14,8 +19,12 @@ interface CityInfoPopupProps {
   city: WorldCity;
   world: WorldModel;
   displayedJdn: number;
+  /** Round start date JDN: events strictly prior to this date are completely hidden */
+  roundStartJdn: number;
+  /** Player's current date JDN: events between roundStartJdn and currentDateJdn are grayed out & disabled */
+  currentDateJdn: number;
+  onHoverEventJdn: (jdn: number | null) => void;
   onSelectCountry: (polityId: number) => void;
-  onInspectJdn: (jdn: number) => void;
   onClose: () => void;
 }
 
@@ -23,18 +32,30 @@ export default function CityInfoPopup({
   city,
   world,
   displayedJdn,
+  roundStartJdn,
+  currentDateJdn,
+  onHoverEventJdn,
   onSelectCountry,
-  onInspectJdn,
   onClose,
 }: CityInfoPopupProps) {
-  const curPolityId = world.getCityOwnerAt(city.id, displayedJdn);
-  const curPolity = curPolityId > 0 ? world.polities[curPolityId] : null;
+  const [expandedEventId, setExpandedEventId] = useState<number | null>(null);
+
+  useEffect(() => {
+    setExpandedEventId(null);
+    onHoverEventJdn(null);
+    return () => {
+      onHoverEventJdn(null);
+    };
+  }, [city.id, onHoverEventJdn]);
+
   const displayCityName = getCityDisplayName(city, displayedJdn);
   const region = world.regions[city.regionId];
 
-  const sovereigntyEras = useMemo(() => {
-    return world.getCitySovereigntyHistory(city.id);
-  }, [world, city.id]);
+  const cityEvents = useMemo(() => {
+    return world
+      .getCityBorderEvents(city.id)
+      .filter((item) => item.event.jdn >= roundStartJdn);
+  }, [world, city.id, roundStartJdn]);
 
   const latLabel = `${Math.abs(city.lat).toFixed(2)}° ${city.lat >= 0 ? "N" : "S"}`;
   const lngLabel = `${Math.abs(city.lng).toFixed(2)}° ${city.lng >= 0 ? "E" : "W"}`;
@@ -58,7 +79,9 @@ export default function CityInfoPopup({
             )}
             <span>{city.isPort ? "Portuar City" : "Inland City"}</span>
             <span>·</span>
-            <span className="font-mono">{latLabel}, {lngLabel}</span>
+            <span className="font-mono">
+              {latLabel}, {lngLabel}
+            </span>
           </div>
           <h3 className="font-serif-atlas text-2xl font-bold text-[#23170e] leading-tight mt-0.5">
             {displayCityName}
@@ -76,7 +99,10 @@ export default function CityInfoPopup({
         </div>
         <button
           id="city-info-close-button"
-          onClick={onClose}
+          onClick={() => {
+            onHoverEventJdn(null);
+            onClose();
+          }}
           className="atlas-btn p-1 cursor-pointer"
           aria-label="Close city popup"
         >
@@ -84,133 +110,173 @@ export default function CityInfoPopup({
         </button>
       </div>
 
-      {/* Current Country / Realm (clickable to select country!) */}
+      {/* Wars, Treaties & Border Shifts involving this city */}
       <div
-        id="city-info-current-realm"
-        className="bg-[#e6d7b4]/70 border border-[#856b49]/70 px-3 py-2 mb-3"
-      >
-        <div className="text-[10px] uppercase tracking-widest text-[#574430] font-bold">
-          Belongs to Land ({formatAtlasDate(displayedJdn)})
-        </div>
-        <div className="flex items-center justify-between gap-2 mt-1">
-          {curPolity ? (
-            <>
-              <button
-                id="city-info-realm-name-button"
-                type="button"
-                onClick={() => onSelectCountry(curPolity.id)}
-                className="flex items-center gap-2 text-left hover:underline cursor-pointer"
-              >
-                <span
-                  className="w-3 h-3 border border-[#23170e] shrink-0"
-                  style={{ backgroundColor: curPolity.color || "#8c7a5b" }}
-                />
-                <span className="font-serif-atlas text-lg font-bold text-[#23170e]">
-                  {curPolity.name}
-                </span>
-              </button>
-              <button
-                id="city-info-realm-inspect-button"
-                type="button"
-                onClick={() => onSelectCountry(curPolity.id)}
-                className="atlas-btn px-2 py-0.5 text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer shrink-0"
-              >
-                <Landmark className="w-3 h-3" />
-                <span>Realm</span>
-              </button>
-            </>
-          ) : (
-            <span className="font-serif-atlas text-base italic text-[#574430]">
-              Unclaimed / Stateless Territory
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Sovereignty History + Matching Wikipedia Events */}
-      <div
-        id="city-info-sovereignty-history"
+        id="city-info-events-section"
         className="flex-1 overflow-y-auto pr-1"
       >
         <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-[#574430] font-bold mb-1.5">
-          <span>Sovereignty History</span>
+          <span>Wars, Treaties & Border Shifts ({cityEvents.length})</span>
           <span className="text-[10px] font-normal italic lowercase text-[#7a644b]">
-            {sovereigntyEras.length > 1
-              ? `${sovereigntyEras.length - 1} transitions`
-              : "unchanged"}
+            click details
           </span>
         </div>
 
-        <div id="city-info-sovereignty-list" className="space-y-1.5">
-          {sovereigntyEras.map((era, idx) => {
-            const pol = era.polityId > 0 ? world.polities[era.polityId] : null;
-            const isCurrent =
-              displayedJdn >= era.startJdn && displayedJdn <= era.endJdn;
-            const matchingEv =
-              era.eventId != null
-                ? world.eventsById.get(era.eventId) ?? null
-                : null;
+        {cityEvents.length === 0 ? (
+          <div className="text-xs italic text-[#7a644b] py-1">
+            No border shifts involving {displayCityName} from this date onward.
+          </div>
+        ) : (
+          <div id="city-info-events-list" className="space-y-1.5">
+            {cityEvents.map(({ event: ev, oldPolityId, newPolityId }) => {
+              const isPastInRound = ev.jdn <= currentDateJdn;
+              const isExpanded = !isPastInRound && expandedEventId === ev.id;
+              const oldPol = oldPolityId > 0 ? world.polities[oldPolityId] : null;
+              const newPol = newPolityId > 0 ? world.polities[newPolityId] : null;
 
-            return (
-              <div
-                key={idx}
-                id={`city-info-era-${idx}`}
-                data-component="city-info-era"
-                className={`px-2.5 py-1.5 border text-xs transition ${
-                  isCurrent
-                    ? "bg-[#dfd0ab] border-2 border-[#59432a]"
-                    : "bg-[#faf5e8]/85 border-[#856b49]/50"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    id={`city-info-era-realm-button-${idx}`}
-                    type="button"
-                    onClick={() => onInspectJdn(era.startJdn)}
-                    className="flex items-center gap-2 min-w-0 text-left hover:underline cursor-pointer"
-                  >
-                    <span
-                      className="w-2.5 h-2.5 border border-[#23170e] shrink-0"
-                      style={{ backgroundColor: pol?.color || "#d8ccb0" }}
-                    />
-                    <span className="font-bold text-[#23170e] truncate">
-                      {pol ? pol.name : "Unclaimed Land"}
-                    </span>
-                  </button>
-                  <button
-                    id={`city-info-era-dates-button-${idx}`}
-                    type="button"
-                    onClick={() => onInspectJdn(era.startJdn)}
-                    className="font-mono text-[10px] text-[#574430] hover:text-[#8b261d] shrink-0 cursor-pointer"
-                  >
-                    {formatShortAtlasDate(era.startJdn)} –{" "}
-                    {formatShortAtlasDate(era.endJdn)}
-                  </button>
-                </div>
-
-                {matchingEv && (
-                  <div
-                    id={`city-info-era-event-${idx}`}
-                    className="flex items-center justify-between gap-1 mt-1 pt-1 border-t border-[#856b49]/30 text-[11px] text-[#574430]"
-                  >
-                    <span className="italic truncate">{matchingEv.title}</span>
-                    {matchingEv.wikipediaUrl && (
+              return (
+                <div
+                  key={ev.id}
+                  id={`city-info-event-${ev.id}`}
+                  data-component="city-info-event"
+                  data-event-jdn={ev.jdn}
+                  data-past={isPastInRound ? "true" : "false"}
+                  data-expanded={isExpanded ? "true" : "false"}
+                  onMouseEnter={() => {
+                    if (!isPastInRound) onHoverEventJdn(ev.jdn);
+                  }}
+                  onMouseLeave={() => {
+                    if (!isPastInRound) onHoverEventJdn(null);
+                  }}
+                  className={`border p-2 text-xs transition ${
+                    isPastInRound
+                      ? "bg-[#e7dec7]/65 border-[#856b49]/35 opacity-55"
+                      : isExpanded
+                        ? "bg-[#ebdcb9] border-2 border-[#6e5638]"
+                        : "bg-[#f6eed9]/90 border-[#856b49]/55 hover:border-[#59432a]"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      id={`city-info-event-button-${ev.id}`}
+                      type="button"
+                      disabled={isPastInRound}
+                      onClick={() => {
+                        if (isPastInRound) return;
+                        setExpandedEventId((prev) =>
+                          prev === ev.id ? null : ev.id
+                        );
+                      }}
+                      className={`flex items-start gap-1.5 text-left flex-1 min-w-0 ${
+                        isPastInRound
+                          ? "text-[#7a644b] cursor-not-allowed"
+                          : "text-[#8b261d] cursor-pointer"
+                      }`}
+                    >
+                      {isExpanded ? (
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      )}
+                      <span className="font-bold leading-snug">
+                        {formatAtlasDate(ev.jdn)} — {ev.title}
+                      </span>
+                    </button>
+                    {ev.wikipediaUrl && !isPastInRound && (
                       <a
-                        href={matchingEv.wikipediaUrl}
+                        href={ev.wikipediaUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-0.5 text-[#1f4b66] font-semibold hover:underline shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                        className="text-[#1f4b66] hover:text-[#23170e] shrink-0 mt-0.5"
+                        title="Open event on Wikipedia"
                       >
-                        <span>Wiki</span>
-                        <ExternalLink className="w-2.5 h-2.5" />
+                        <ExternalLink className="w-3.5 h-3.5" />
                       </a>
                     )}
                   </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+
+                  {isExpanded && (
+                    <div
+                      id={`city-info-event-details-${ev.id}`}
+                      className="mt-2 pt-2 border-t border-[#856b49]/40 space-y-1.5"
+                    >
+                      {ev.summary && (
+                        <p className="text-[11px] text-[#574430] leading-snug">
+                          {ev.summary}
+                        </p>
+                      )}
+
+                      {/* Exiting country (down red arrow) */}
+                      <button
+                        type="button"
+                        data-component="city-event-exiting-country"
+                        disabled={!oldPol}
+                        onClick={() => {
+                          if (oldPol) {
+                            onHoverEventJdn(null);
+                            onSelectCountry(oldPol.id);
+                          }
+                        }}
+                        className={`w-full flex items-center gap-1.5 px-2 py-1 bg-[#8b261d]/10 border border-[#8b261d]/35 text-left text-[11px] text-[#23170e] ${
+                          oldPol
+                            ? "hover:bg-[#8b261d]/20 cursor-pointer"
+                            : "cursor-default"
+                        }`}
+                      >
+                        <ArrowDown className="w-3.5 h-3.5 text-[#8b261d] shrink-0" />
+                        <span
+                          className="w-2.5 h-2.5 border border-[#23170e] shrink-0"
+                          style={{
+                            backgroundColor: oldPol?.color || "#d8ccb0",
+                          }}
+                        />
+                        <span className="font-semibold truncate">
+                          {oldPol ? oldPol.name : "Unclaimed Land"}
+                        </span>
+                        <span className="ml-auto text-[9px] uppercase font-bold text-[#8b261d] shrink-0">
+                          Exiting
+                        </span>
+                      </button>
+
+                      {/* Incoming country (green up arrow) */}
+                      <button
+                        type="button"
+                        data-component="city-event-incoming-country"
+                        disabled={!newPol}
+                        onClick={() => {
+                          if (newPol) {
+                            onHoverEventJdn(null);
+                            onSelectCountry(newPol.id);
+                          }
+                        }}
+                        className={`w-full flex items-center gap-1.5 px-2 py-1 bg-[#2e5938]/10 border border-[#2e5938]/35 text-left text-[11px] text-[#23170e] ${
+                          newPol
+                            ? "hover:bg-[#2e5938]/20 cursor-pointer"
+                            : "cursor-default"
+                        }`}
+                      >
+                        <ArrowUp className="w-3.5 h-3.5 text-[#2e5938] shrink-0" />
+                        <span
+                          className="w-2.5 h-2.5 border border-[#23170e] shrink-0"
+                          style={{
+                            backgroundColor: newPol?.color || "#d8ccb0",
+                          }}
+                        />
+                        <span className="font-semibold truncate">
+                          {newPol ? newPol.name : "Unclaimed Land"}
+                        </span>
+                        <span className="ml-auto text-[9px] uppercase font-bold text-[#2e5938] shrink-0">
+                          Incoming
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -6,15 +6,24 @@
 
 4. ![clip land](image-11.png). The replay "optimal" cheats and clips through land while sailing. 
 
-## 2026 Dec  - History Book
+
+## 2026 Dec 13 ?? - Empty Cities
+
+## 2026 Dec 13 11:18 - History
+
+1. A lot of cities are missing and must be introduced into the game to capture historical region changes. For instance there is not enough cities in the Netherland to capture the details of austrian occupation in the early 19th century. There is no city in french guadeloupe. Empty lands are also a very important exploration area. Right now the swiss region of valais is correctly represented as not part of Switzerland in 1804. It appears to belong to nothing. The Valais Republic is missing. And there is no city like Sion to include that in the game. This is a systematic problem. It must be fixed systematically. The following principle must remain true: **"For every country: For every region that is lost or won during history: there must be a city to represent that transition."** A second principle that is important to settle situations that will arise is the following. **Unless a city is deserted and completely falls to ruin (which is very rare), cities do not appear or disappear out of thin air, and cities always belong to some sort of state.** Data that contradicts this principle shows more often than not something missing in the data that must be explored. Information must be gathered from the internet to fill those gaps systematically. The lack of precision also causes errors. For example, Beirut belongs to France until 2025.
+--------------------------------------------------------------------------------------
+--------------------------------------------------------------------------------------
+
+## 2026 Dec 13 11:18 - Event Interface
 1. In the city popup: Remove the "belongs to land ({date})..." card.
 2. In the city popup: Filter the "Sovereignity List" to hide past countries (prior to the current date). **Principle: Exploration in a round only happens in the timeframe after the start of round date**.
 3. In the country popup: filter "Wars, treaties & border shifts" to hide past treaties (prior to the current date).
 4. In the country popup: when clicking a city in "cities in {country}", do not select the city. Just zoom to it.
-
-## 2026 Dec 13 ?? - Empty Cities
-A lot of cities are missing and must be introduced into the game to capture historical region changes. For instance there is not enough cities in the netherland to capture the details of austrian occupation in the early 19th century. Empty lands are also a very important exploration area. Right now the swiss region of valais is correctly represented as not part of szitzerland in 1804. It appears to belong to nothing. The Valais Republic is missing. And there is no city like Sion to include that in the game. 
-
+5. In the country popup: Hovering events in "wars treaties and border shifts" must show all country borders (same as when settling). Clicking them should not change time. Instead, it should expand/collapse the event. An expanded event must show a list of cities: the cities that are involved in that events: the cities lost and the cities gained through that event. This must be shown with a down red arrow for lost cities and an up green arrow for cities gained. 
+6. Clicking a city must not show all the countries that this city will belong to in the future (based on the current date). (Retiring changelogs#Selection.5). Instead, it must only show the current country on the map. In the city popup: Instead of showing a Sovereignty list, there should be a "Wars treaties & border shifts" list showing the list of future events involving that city. Events must be expandable with the exiting country with a down red arrow and the incoming country with a green up arrow.
+7. The "current date" hidden events must be refined: events prior to the start of the round must be completely hidden. Once the round has started, events after the start of the round, but prior to the current date (if the player settled) must be grayed out and disabled, while event in the future remain active and visible.
+8. In the country popup: "Cities in {country}". Must be removed.
 ## 2026 Dec 13 10:07 - Selection
 1. Clicking "Sail" must hide every country except the current one and only show the port cities.
 2. Clicking "Wander" must hide everything except the current landmass of the current country and show cities.

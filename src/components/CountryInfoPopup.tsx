@@ -1,7 +1,16 @@
 "use client";
 
-import React, { useMemo } from "react";
-import { BookOpen, ExternalLink, Landmark, MapPin, X } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  BookOpen,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  Landmark,
+  X,
+} from "lucide-react";
 import {
   formatAtlasDate,
   formatShortAtlasDate,
@@ -14,8 +23,12 @@ interface CountryInfoPopupProps {
   polity: WorldPolity;
   world: WorldModel;
   displayedJdn: number;
-  onSelectCity: (city: WorldCity) => void;
-  onInspectJdn: (jdn: number) => void;
+  /** Round start date JDN: events strictly prior to this date are completely hidden */
+  roundStartJdn: number;
+  /** Player's current date JDN: events between roundStartJdn and currentDateJdn are grayed out & disabled */
+  currentDateJdn: number;
+  onHoverEventJdn: (jdn: number | null) => void;
+  onFocusCity: (city: WorldCity) => void;
   onClose: () => void;
 }
 
@@ -23,17 +36,33 @@ export default function CountryInfoPopup({
   polity,
   world,
   displayedJdn,
-  onSelectCity,
-  onInspectJdn,
+  roundStartJdn,
+  currentDateJdn,
+  onHoverEventJdn,
+  onFocusCity,
   onClose,
 }: CountryInfoPopupProps) {
-  const countryCities = useMemo(() => {
-    return world.getPolityCitiesAt(polity.id, displayedJdn);
-  }, [world, polity.id, displayedJdn]);
+  const [expandedEventId, setExpandedEventId] = useState<number | null>(null);
+
+  // Reset expansion and hover preview whenever polity changes or popup unmounts
+  useEffect(() => {
+    setExpandedEventId(null);
+    onHoverEventJdn(null);
+    return () => {
+      onHoverEventJdn(null);
+    };
+  }, [polity.id, onHoverEventJdn]);
 
   const countryEvents = useMemo(() => {
-    return world.getPolityEvents(polity.id);
-  }, [world, polity.id]);
+    return world
+      .getPolityEvents(polity.id)
+      .filter((ev) => ev.jdn >= roundStartJdn);
+  }, [world, polity.id, roundStartJdn]);
+
+  const expandedCityChanges = useMemo(() => {
+    if (expandedEventId === null) return null;
+    return world.getPolityEventCityChanges(polity.id, expandedEventId);
+  }, [world, polity.id, expandedEventId]);
 
   return (
     <div
@@ -62,7 +91,10 @@ export default function CountryInfoPopup({
         </div>
         <button
           id="country-info-close-button"
-          onClick={onClose}
+          onClick={() => {
+            onHoverEventJdn(null);
+            onClose();
+          }}
           className="atlas-btn p-1 cursor-pointer shrink-0"
           aria-label="Close country overview"
         >
@@ -111,99 +143,158 @@ export default function CountryInfoPopup({
         </div>
       )}
 
-      {/* Scrollable Sections: Cities List + Border Events */}
+      {/* Scrollable Section: Wars, Treaties & Border Shifts (Hover = world border preview, Click = expand gained/lost cities) */}
       <div
         id="country-info-sections"
-        className="flex-1 overflow-y-auto space-y-3 pr-1"
+        className="flex-1 overflow-y-auto pr-1"
       >
-        {/* Cities in Country */}
-        <div id="country-info-cities-section">
+        <div id="country-info-events-section">
           <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-[#574430] font-bold mb-1.5">
             <span>
-              Cities in {polity.name} ({countryCities.length})
+              Wars, Treaties & Border Shifts ({countryEvents.length})
             </span>
             <span className="text-[10px] font-normal italic lowercase text-[#7a644b]">
-              click to inspect city
+              hover preview · click details
             </span>
           </div>
-          {countryCities.length === 0 ? (
+
+          {countryEvents.length === 0 ? (
             <div className="text-xs italic text-[#7a644b] py-1">
-              No mapped cities held on {formatAtlasDate(displayedJdn)}.
+              No border shifts from this date onward.
             </div>
           ) : (
-            <div
-              id="country-info-cities-list"
-              className="grid grid-cols-2 gap-1 max-h-40 overflow-y-auto pr-0.5"
-            >
-              {countryCities.map((c) => (
-                <button
-                  key={c.id}
-                  id={`country-info-city-button-${c.id}`}
-                  data-component="country-info-city-button"
-                  type="button"
-                  onClick={() => onSelectCity(c)}
-                  className="flex items-center gap-1.5 px-2 py-1 bg-[#f6eed9] hover:bg-[#e3d0a4] border border-[#856b49]/55 text-left text-xs text-[#23170e] cursor-pointer truncate"
-                >
-                  <MapPin className="w-3 h-3 text-[#23170e] shrink-0" />
-                  <span className="truncate font-medium">
-                    {getCityDisplayName(c, displayedJdn)}
-                  </span>
-                  {c.isPort && (
-                    <span className="ml-auto text-[9px] uppercase text-[#1f4b66] font-bold shrink-0">
-                      Port
-                    </span>
-                  )}
-                </button>
-              ))}
+            <div id="country-info-events-list" className="space-y-1.5">
+              {countryEvents.map((ev) => {
+                const isPastInRound = ev.jdn <= currentDateJdn;
+                const isExpanded = !isPastInRound && expandedEventId === ev.id;
+
+                return (
+                  <div
+                    key={ev.id}
+                    id={`country-info-event-${ev.id}`}
+                    data-component="country-info-event"
+                    data-event-jdn={ev.jdn}
+                    data-past={isPastInRound ? "true" : "false"}
+                    data-expanded={isExpanded ? "true" : "false"}
+                    onMouseEnter={() => {
+                      if (!isPastInRound) onHoverEventJdn(ev.jdn);
+                    }}
+                    onMouseLeave={() => {
+                      if (!isPastInRound) onHoverEventJdn(null);
+                    }}
+                    className={`border p-2 text-xs transition ${
+                      isPastInRound
+                        ? "bg-[#e7dec7]/65 border-[#856b49]/35 opacity-55"
+                        : isExpanded
+                          ? "bg-[#ebdcb9] border-2 border-[#6e5638]"
+                          : "bg-[#f6eed9]/90 border-[#856b49]/55 hover:border-[#59432a]"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        id={`country-info-event-button-${ev.id}`}
+                        type="button"
+                        disabled={isPastInRound}
+                        onClick={() => {
+                          if (isPastInRound) return;
+                          setExpandedEventId((prev) =>
+                            prev === ev.id ? null : ev.id
+                          );
+                        }}
+                        className={`flex items-start gap-1.5 text-left flex-1 min-w-0 ${
+                          isPastInRound
+                            ? "text-[#7a644b] cursor-not-allowed"
+                            : "text-[#8b261d] cursor-pointer"
+                        }`}
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        )}
+                        <span className="font-bold leading-snug">
+                          {formatAtlasDate(ev.jdn)} — {ev.title}
+                        </span>
+                      </button>
+                      {ev.wikipediaUrl && !isPastInRound && (
+                        <a
+                          href={ev.wikipediaUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="text-[#1f4b66] hover:text-[#23170e] shrink-0 mt-0.5"
+                          title="Open event on Wikipedia"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                    </div>
+
+                    {isExpanded && (
+                      <div
+                        id={`country-info-event-details-${ev.id}`}
+                        className="mt-2 pt-2 border-t border-[#856b49]/40 space-y-2"
+                      >
+                        {ev.summary && (
+                          <p className="text-[11px] text-[#574430] leading-snug">
+                            {ev.summary}
+                          </p>
+                        )}
+
+                        {expandedCityChanges &&
+                        (expandedCityChanges.gained.length > 0 ||
+                          expandedCityChanges.lost.length > 0) ? (
+                          <div className="space-y-1">
+                            {expandedCityChanges.gained.map((c) => (
+                              <button
+                                key={`gain-${c.id}`}
+                                type="button"
+                                data-component="country-event-gained-city"
+                                onClick={() => onFocusCity(c)}
+                                className="w-full flex items-center gap-1.5 px-2 py-1 bg-[#2e5938]/10 hover:bg-[#2e5938]/20 border border-[#2e5938]/35 text-left text-[11px] text-[#23170e] cursor-pointer"
+                                title="Click to zoom to city"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5 text-[#2e5938] shrink-0" />
+                                <span className="font-semibold truncate">
+                                  {getCityDisplayName(c, ev.jdn)}
+                                </span>
+                                <span className="ml-auto text-[9px] uppercase font-bold text-[#2e5938] shrink-0">
+                                  Gained
+                                </span>
+                              </button>
+                            ))}
+                            {expandedCityChanges.lost.map((c) => (
+                              <button
+                                key={`loss-${c.id}`}
+                                type="button"
+                                data-component="country-event-lost-city"
+                                onClick={() => onFocusCity(c)}
+                                className="w-full flex items-center gap-1.5 px-2 py-1 bg-[#8b261d]/10 hover:bg-[#8b261d]/20 border border-[#8b261d]/35 text-left text-[11px] text-[#23170e] cursor-pointer"
+                                title="Click to zoom to city"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5 text-[#8b261d] shrink-0" />
+                                <span className="font-semibold truncate">
+                                  {getCityDisplayName(c, ev.jdn)}
+                                </span>
+                                <span className="ml-auto text-[9px] uppercase font-bold text-[#8b261d] shrink-0">
+                                  Lost
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="text-[11px] italic text-[#7a644b]">
+                            No mapped cities transferred in this event.
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
-
-        {/* Wars, Occupations & Treaties Changing Borders */}
-        {countryEvents.length > 0 && (
-          <div id="country-info-events-section">
-            <div className="text-[11px] uppercase tracking-wider text-[#574430] font-bold mb-1.5">
-              Wars, Treaties & Border Shifts ({countryEvents.length})
-            </div>
-            <div id="country-info-events-list" className="space-y-1.5">
-              {countryEvents.map((ev) => (
-                <div
-                  key={ev.id}
-                  id={`country-info-event-${ev.id}`}
-                  data-component="country-info-event"
-                  className="bg-[#f6eed9]/90 border border-[#856b49]/55 p-2 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      id={`country-info-event-button-${ev.id}`}
-                      type="button"
-                      onClick={() => onInspectJdn(ev.jdn)}
-                      className="font-bold text-[#8b261d] hover:underline text-left cursor-pointer"
-                    >
-                      {formatAtlasDate(ev.jdn)} — {ev.title}
-                    </button>
-                    {ev.wikipediaUrl && (
-                      <a
-                        href={ev.wikipediaUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-[#1f4b66] hover:text-[#23170e] shrink-0"
-                        title="Open event on Wikipedia"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
-                    )}
-                  </div>
-                  {ev.summary && (
-                    <p className="text-[11px] text-[#574430] mt-0.5 line-clamp-2 leading-snug">
-                      {ev.summary}
-                    </p>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

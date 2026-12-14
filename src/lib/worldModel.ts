@@ -519,6 +519,100 @@ export class WorldModel {
       .sort((a, b) => a.jdn - b.jdn);
   }
 
+  /** Computes exact cities gained and lost by `polityId` in `eventId` using pre-event ownership state */
+  public getPolityEventCityChanges(
+    polityId: number,
+    eventId: number
+  ): { gained: WorldCity[]; lost: WorldCity[] } {
+    const evIdx = this.events.findIndex((e) => e.id === eventId);
+    if (evIdx < 0 || polityId <= 0) return { gained: [], lost: [] };
+    const ev = this.events[evIdx];
+
+    // Reconstruct exact region ownership immediately BEFORE `evIdx`
+    let bestCp = -1;
+    for (let c = this.checkpoints.length - 1; c >= 0; c--) {
+      if (this.checkpoints[c].eventIdx < evIdx) {
+        bestCp = c;
+        break;
+      }
+    }
+    const before =
+      bestCp >= 0
+        ? new Int16Array(this.checkpoints[bestCp].owners)
+        : new Int16Array(this.baselineOwners);
+    const startIdx = bestCp >= 0 ? this.checkpoints[bestCp].eventIdx + 1 : 0;
+    for (let i = startIdx; i < evIdx; i++) {
+      const tr = this.events[i].transfers;
+      for (let t = 0; t + 1 < tr.length; t += 2) {
+        before[tr[t]] = tr[t + 1];
+      }
+    }
+
+    const gained: WorldCity[] = [];
+    const lost: WorldCity[] = [];
+    const tr = ev.transfers;
+    for (let t = 0; t + 1 < tr.length; t += 2) {
+      const rid = tr[t];
+      const newPid = tr[t + 1];
+      const oldPid = before[rid];
+      if (oldPid === newPid) continue;
+      const rCities = this.citiesByRegion.get(rid);
+      if (!rCities || rCities.length === 0) continue;
+      for (let k = 0; k < rCities.length; k++) {
+        const city = rCities[k];
+        if (city.foundedJdn !== null && ev.jdn < city.foundedJdn) continue;
+        if (newPid === polityId) gained.push(city);
+        else if (oldPid === polityId) lost.push(city);
+      }
+    }
+
+    const sortCities = (a: WorldCity, b: WorldCity) =>
+      a.rank - b.rank ||
+      getCityDisplayName(a, ev.jdn).localeCompare(getCityDisplayName(b, ev.jdn));
+    gained.sort(sortCities);
+    lost.sort(sortCities);
+    return { gained, lost };
+  }
+
+  /** Full chronological list of border-shift events that transferred `cityId`'s region between countries */
+  public getCityBorderEvents(cityId: number): {
+    event: HistoricalEventV2;
+    oldPolityId: number;
+    newPolityId: number;
+  }[] {
+    const city = this.cities[cityId];
+    if (!city) return [];
+    const rid = city.regionId;
+    const out: {
+      event: HistoricalEventV2;
+      oldPolityId: number;
+      newPolityId: number;
+    }[] = [];
+
+    let curPid = this.baselineOwners[rid];
+    for (let i = 0; i < this.events.length; i++) {
+      const ev = this.events[i];
+      const tr = ev.transfers;
+      for (let t = 0; t + 1 < tr.length; t += 2) {
+        if (tr[t] === rid) {
+          const nextPid = tr[t + 1];
+          if (nextPid !== curPid) {
+            if (city.foundedJdn === null || ev.jdn >= city.foundedJdn) {
+              out.push({
+                event: ev,
+                oldPolityId: curPid,
+                newPolityId: nextPid,
+              });
+            }
+            curPid = nextPid;
+          }
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
   public getPolityCitiesAt(polityId: number, jdn: number): WorldCity[] {
     if (polityId < 0) return [];
     const owners = this.getOwnersAtJdn(jdn);
