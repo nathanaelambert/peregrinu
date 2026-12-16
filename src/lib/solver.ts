@@ -689,12 +689,18 @@ export class SpaceTimeSolver {
     const cities = this.world.cities;
     const rounds: RoundSpec[] = [];
 
-    // Rich historical windows across 1815..1990 (pre-WWI, Interwar/WWII, Cold War/Decolonization)
+    // Rich historical windows across 1790..1990 (Napoleonic/19th c., pre-WWI, Interwar/WWII, Cold War/Decolonization)
     const eraWindows: [number, number][] = [
+      [isoToJdn("1790-01-01"), isoToJdn("1875-01-01")],
       [isoToJdn("1900-01-01"), isoToJdn("1916-01-01")],
       [isoToJdn("1936-01-01"), isoToJdn("1958-01-01")],
       [isoToJdn("1946-01-01"), isoToJdn("1990-01-01")],
     ];
+    // Shuffle era order per match so 3-round games sample across all four historical eras
+    for (let i = eraWindows.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [eraWindows[i], eraWindows[j]] = [eraWindows[j], eraWindows[i]];
+    }
 
     const usedCityIds = new Set<number>();
 
