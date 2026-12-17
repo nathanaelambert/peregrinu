@@ -194,6 +194,14 @@ export default function PeregrinuGame() {
   const [playerMode, setPlayerMode] = useState<ControllerPlayerMode>("wander");
   const [isHoveringSettle, setIsHoveringSettle] = useState<boolean>(false);
   const [hoveredEventJdn, setHoveredEventJdn] = useState<number | null>(null);
+  const [focusedPopupCityId, setFocusedPopupCityId] = useState<number | null>(
+    null
+  );
+
+  // Clear popup-focused peek city whenever the user changes/closes the active selection
+  useEffect(() => {
+    setFocusedPopupCityId(null);
+  }, [selection]);
 
   const [daysElapsed, setDaysElapsed] = useState<number>(0);
   const [landKm, setLandKm] = useState<number>(0);
@@ -1893,8 +1901,6 @@ export default function PeregrinuGame() {
     ) => {
       if (!room || !world || !currentRoundSpec) return;
 
-      frameCamera(city.lat, city.lng, 1.2, true);
-
       if (city.id === currentRoundSpec.destCityId) {
         setReachedDest(true);
         const roundedPts = Math.round(newPts);
@@ -2866,7 +2872,7 @@ export default function PeregrinuGame() {
     return (
       <div
         id="load-error-screen"
-        className="w-screen h-screen flex items-center justify-center p-6 text-center"
+        className="fixed inset-0 w-full h-full flex items-center justify-center p-6 text-center"
       >
         <div id="load-error-card" className="atlas-paper p-6 max-w-md">
           <h2 className="font-serif-atlas text-2xl font-bold text-[#8b261d] mb-2">
@@ -2882,7 +2888,7 @@ export default function PeregrinuGame() {
     return (
       <div
         id="loading-screen"
-        className="w-screen h-screen flex flex-col items-center justify-center"
+        className="fixed inset-0 w-full h-full flex flex-col items-center justify-center"
       >
         <div id="loading-card" className="atlas-paper px-8 py-6 text-center">
           <div className="w-8 h-8 border-2 border-[#8b261d] border-t-transparent animate-spin mx-auto mb-3" />
@@ -2953,7 +2959,7 @@ export default function PeregrinuGame() {
   return (
     <main
       id="peregrinu-game-root"
-      className="relative w-screen h-screen overflow-hidden select-none"
+      className="fixed inset-0 w-full h-full overflow-hidden select-none"
     >
       <Globe3D
         world={wm}
@@ -2970,6 +2976,7 @@ export default function PeregrinuGame() {
         }
         highlightedCityIds={highlightedCityIds}
         selectedCityId={selectedCityId}
+        focusedCityId={focusedPopupCityId}
         currentCityId={
           !room || room.status !== "playing" ? null : currentCityId
         }
@@ -3040,11 +3047,11 @@ export default function PeregrinuGame() {
       {room && room.status === "playing" && startCity && destCity && (
         <div
           id="top-hud-bar"
-          className="pointer-events-none fixed top-3 inset-x-4 z-20 grid grid-cols-[1fr_auto_1fr] items-start gap-2"
+          className="pointer-events-none fixed top-3 inset-x-4 z-20 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-2"
         >
           <div
             id="mission-hud-card"
-            className="pointer-events-auto justify-self-start flex flex-wrap items-center gap-3 atlas-paper px-3.5 py-2"
+            className="pointer-events-auto justify-self-start max-w-full flex flex-wrap items-center gap-3 atlas-paper px-3.5 py-2"
           >
             <div>
               <div
@@ -3185,7 +3192,7 @@ export default function PeregrinuGame() {
       {room && room.status === "playing" && showLiveChronicle && (
         <div
           id="live-chronicle-drawer"
-          className="pointer-events-auto fixed top-20 left-5 z-30 w-80 sm:w-92 atlas-paper p-4 max-h-96 flex flex-col"
+          className="pointer-events-auto fixed top-20 left-4 sm:left-5 z-30 w-[min(23rem,calc(100vw-2rem))] atlas-paper p-4 max-h-[calc(100dvh-13rem)] flex flex-col"
         >
           <div
             id="live-chronicle-header"
@@ -3381,7 +3388,10 @@ export default function PeregrinuGame() {
             !room || room.status === "lobby" ? previewJdn : journeyJdn
           }
           onHoverEventJdn={setHoveredEventJdn}
-          onFocusCity={(city) => frameCamera(city.lat, city.lng, 1.15, false)}
+          onFocusCity={(city) => {
+            setFocusedPopupCityId(city.id);
+            frameCamera(city.lat, city.lng, 1.15, false);
+          }}
           onClose={() => {
             setHoveredEventJdn(null);
             setSelection({ kind: "none" });

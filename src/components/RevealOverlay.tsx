@@ -317,7 +317,7 @@ export default function RevealOverlay({
     /* Left Sheet: Selected Trajectory Metrics & Interactive Chronicle (foldable to the left; never overlaps right-side popups!) */
     <div
       id="reveal-record-panel"
-      className="pointer-events-auto fixed top-5 left-5 z-30 w-80 sm:w-96 atlas-paper p-4 max-h-[calc(100vh-14rem)] flex flex-col"
+      className="pointer-events-auto fixed top-5 left-4 sm:left-5 z-30 w-[min(24rem,calc(100vw-2rem))] atlas-paper p-4 max-h-[calc(100dvh-13rem)] flex flex-col"
     >
       <div
         id="reveal-record-header"

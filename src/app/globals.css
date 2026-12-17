@@ -30,11 +30,15 @@ textarea {
 
 html,
 body {
+  position: fixed;
+  inset: 0;
   margin: 0;
   padding: 0;
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
   background: radial-gradient(
     ellipse at 50% 45%,
     #f3e8cc 0%,
@@ -43,6 +47,20 @@ body {
   );
   color: var(--ink-primary);
   font-family: var(--font-body), Georgia, "Times New Roman", serif;
+}
+
+/* Scale bottom controller slightly on short browser windows so it never clips or crowds the frame */
+@media (max-height: 740px) {
+  #main-controller {
+    scale: 0.88;
+    transform-origin: bottom center;
+  }
+}
+@media (max-height: 620px) {
+  #main-controller {
+    scale: 0.76;
+    transform-origin: bottom center;
+  }
 }
 
 .font-serif-atlas {

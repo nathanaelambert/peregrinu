@@ -15,11 +15,9 @@ import {
 } from "@/lib/geography";
 import {
   BoatRig,
-  CityModelRig,
   createHomesteadHouseModel,
   createMapPinMesh,
   createSailingBoatModel,
-  createSelectedCityModel,
   createStagecoachModel,
   HouseRig,
   StagecoachRig,
@@ -92,6 +90,8 @@ interface Globe3DProps {
 
   highlightedCityIds: Set<number>;
   selectedCityId: number | null;
+  /** Optional city explicitly revealed by clicking it inside a popup (visible & clickable without selecting it) */
+  focusedCityId?: number | null;
   currentCityId: number | null;
   isSettledInCity: boolean;
   selectedCityHasSmoke: boolean;
@@ -135,29 +135,39 @@ interface Globe3DProps {
 
 const MAP_SURFACE_R = 1.0;
 const OCEAN_OCCLUDER_R = 0.998;
+const CITY_DOT_SURFACE_R = 1.00025;
 const MINIATURE_SURFACE_R = 1.00005;
+const EARTH_RADIUS_KM = 6371;
+/** Physical radius (in km on the map) of a flat black city dot so it naturally scales down when zooming out */
+const CITY_DOT_PHYSICAL_RADIUS_KM = 8;
+const CITY_DOT_WORLD_RADIUS = CITY_DOT_PHYSICAL_RADIUS_KM / EARTH_RADIUS_KM;
 
+const MIN_CAMERA_ALTITUDE = 0.022; // Zoom max (closest in)
+const MAX_CAMERA_ALTITUDE = 2.2; // Zoom min (furthest out)
+const CITY_LABEL_ZOOM_FRACTION = 0.65; // 0 = closest, 0.5 = halfway, 1 = furthest
+const COUNTRY_CITY_LABEL_ALTITUDE_THRESHOLD =
+  MIN_CAMERA_ALTITUDE *
+  Math.pow(MAX_CAMERA_ALTITUDE / MIN_CAMERA_ALTITUDE, CITY_LABEL_ZOOM_FRACTION);
 const TRAIL_FADE_DURATION_MS = 10_000;
 
 /**
- * Converts a fixed country hex color into exact normal & highlighted selection hex integers.
- * Preserves the exact fixed hue & saturation from `COUNTRY_COLORS` so no two countries
- * ever wash out into the same shade.
+ * Converts a fixed light-atlas country hex color into exact normal & highlighted selection hex integers.
+ * Preserves the exact fixed hue & saturation so crisp black typography contrasts cleanly without outlines.
  */
 function toAntiqueCountryColors(hex: string): {
   normalHex: number;
   selectedHex: number;
 } {
   const clean = hex.replace("#", "");
-  const num = parseInt(clean, 16) || 0xb88456;
+  const num = parseInt(clean, 16) || 0xd8c3a5;
   const r0 = (num >> 16) & 255;
   const g0 = (num >> 8) & 255;
   const b0 = num & 255;
 
-  // Brighten gently when selected/highlighted while preserving hue identity
-  const selR = Math.min(255, Math.round(r0 + (255 - r0) * 0.22));
-  const selG = Math.min(255, Math.round(g0 + (255 - g0) * 0.2));
-  const selB = Math.min(255, Math.round(b0 + (255 - b0) * 0.15));
+  // Gentle warm emphasis when selected while keeping pastel countries crisp and readable under black text
+  const selR = Math.min(255, Math.round(r0 + (255 - r0) * 0.08));
+  const selG = Math.min(255, Math.round(g0 + (255 - g0) * 0.07));
+  const selB = Math.min(255, Math.round(b0 + (255 - b0) * 0.05));
 
   return {
     normalHex: num,
@@ -310,8 +320,10 @@ interface CityRadiusEntry {
   discMat: THREE.MeshBasicMaterial;
 }
 
-interface City3DPoolEntry {
-  rig: CityModelRig;
+interface CityDotPoolEntry {
+  group: THREE.Group;
+  dotMesh: THREE.Mesh;
+  selRing: THREE.Mesh;
   cityId: number;
 }
 
@@ -333,6 +345,7 @@ export default function Globe3D({
   showSubRegionOutlines = false,
   highlightedCityIds,
   selectedCityId,
+  focusedCityId = null,
   currentCityId,
   isSettledInCity,
   selectedCityHasSmoke,
@@ -399,6 +412,7 @@ export default function Globe3D({
     showSubRegionOutlines,
     highlightedCityIds,
     selectedCityId,
+    focusedCityId,
     currentCityId,
     isSettledInCity,
     selectedCityHasSmoke,
@@ -438,6 +452,7 @@ export default function Globe3D({
     showSubRegionOutlines,
     highlightedCityIds,
     selectedCityId,
+    focusedCityId,
     currentCityId,
     isSettledInCity,
     selectedCityHasSmoke,
@@ -499,7 +514,11 @@ export default function Globe3D({
     cityRadiusGroup: THREE.Group;
     cityRadiusCache: Map<number, CityRadiusEntry>;
     cities3DGroup: THREE.Group;
-    city3DCache: Map<number, City3DPoolEntry>;
+    city3DCache: Map<number, CityDotPoolEntry>;
+    cityDotGeo: THREE.CircleGeometry;
+    cityDotMat: THREE.MeshBasicMaterial;
+    citySelRingGeo: THREE.RingGeometry;
+    citySelRingMat: THREE.MeshBasicMaterial;
     cityObjToCityMap: Map<THREE.Object3D, WorldCity>;
     startPin: THREE.Group;
     destPin: THREE.Group;
@@ -570,9 +589,14 @@ export default function Globe3D({
       powerPreference: "high-performance",
       logarithmicDepthBuffer: true,
     });
-    renderer.setSize(width, height);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     renderer.setPixelRatio(dpr);
+    renderer.setSize(width, height, false);
+    renderer.domElement.style.position = "absolute";
+    renderer.domElement.style.inset = "0";
+    renderer.domElement.style.width = "100%";
+    renderer.domElement.style.height = "100%";
+    renderer.domElement.style.display = "block";
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
@@ -586,11 +610,11 @@ export default function Globe3D({
     sunLight.position.set(3.2, 4.2, 4.5);
     scene.add(sunLight);
 
-    // LAYER 0 (R = 0.9980, depthWrite = true): Uniform Deep Dark Blue Ocean
+    // LAYER 0 (R = 0.9980, depthWrite = true): Uniform Light Antique-Atlas Ocean Blue (contrasts with black titles)
     const oceanSphere = new THREE.Mesh(
       new THREE.SphereGeometry(OCEAN_OCCLUDER_R, 256, 128),
       new THREE.MeshStandardMaterial({
-        color: 0x16324f,
+        color: 0x93bdd0,
         roughness: 1.0,
         metalness: 0.0,
         dithering: true,
@@ -627,9 +651,9 @@ export default function Globe3D({
     const borderPools = buildSharedBorderPools(world.arcs, MAP_SURFACE_R, 1.6);
 
     const coastLineMat = new THREE.LineBasicMaterial({
-      color: 0x193447,
+      color: 0x466678,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.88,
       depthWrite: false,
       depthTest: true,
     });
@@ -722,7 +746,7 @@ export default function Globe3D({
     // LAYER 5b (R = 1.0000): Visible Open Maritime Canals (Suez, Panama, Kiel — toggled cleanly at openJdn!)
     const canalsGroup = new THREE.Group();
     const canalWaterMat = new THREE.MeshStandardMaterial({
-      color: 0x16324f,
+      color: 0x93bdd0,
       roughness: 1.0,
       metalness: 0.0,
       dithering: true,
@@ -731,9 +755,9 @@ export default function Globe3D({
       depthTest: true,
     });
     const canalBankMat = new THREE.LineBasicMaterial({
-      color: 0x193447,
+      color: 0x466678,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.9,
       depthWrite: false,
       depthTest: true,
     });
@@ -814,9 +838,23 @@ export default function Globe3D({
     trailMesh.frustumCulled = false;
     scene.add(trailMesh);
 
-    // LAYER 10 (R = 1.00005): 3D Cities, 3D Player Figure, 3D Wax Pins
+    // LAYER 8 (R = 1.00025): Flat Black City Dots (shared geometry/materials, UNDERNEATH 3D player models!)
     const cities3DGroup = new THREE.Group();
     scene.add(cities3DGroup);
+    const cityDotGeo = new THREE.CircleGeometry(1, 24);
+    const cityDotMat = new THREE.MeshBasicMaterial({
+      color: 0x111111,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      depthTest: true,
+    });
+    const citySelRingGeo = new THREE.RingGeometry(1.42, 1.88, 24);
+    const citySelRingMat = new THREE.MeshBasicMaterial({
+      color: 0x8b261d,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      depthTest: true,
+    });
 
     const startPin = createMapPinMesh(0x2e5938, 0.92, false);
     const destPin = createMapPinMesh(0x9b2219, 1.12, true);
@@ -860,6 +898,10 @@ export default function Globe3D({
       cityRadiusCache: new Map(),
       cities3DGroup,
       city3DCache: new Map(),
+      cityDotGeo,
+      cityDotMat,
+      citySelRingGeo,
+      citySelRingMat,
       cityObjToCityMap: new Map(),
       startPin,
       destPin,
@@ -1268,16 +1310,32 @@ export default function Globe3D({
       camSphericalRef.current.targetDist = 1.0 + nextAlt;
     };
 
+    // Block accidental browser trackpad pinch-zoom (Ctrl+wheel) anywhere over HUD/popups
+    // so Firefox/Chrome never zoom the visual viewport and crop fixed HUD elements off-screen!
+    const onGlobalPinchGuard = (e: WheelEvent) => {
+      if (e.ctrlKey) {
+        e.preventDefault();
+      }
+    };
+
     dom.addEventListener("pointerdown", onPointerDown);
     dom.addEventListener("pointerleave", onPointerLeave);
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
     dom.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("wheel", onGlobalPinchGuard, {
+      passive: false,
+      capture: true,
+    });
 
     const onResize = () => {
       if (!container) return;
+      if (window.scrollX !== 0 || window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
+      if (w < 2 || h < 2) return;
       const curDpr = Math.min(window.devicePixelRatio || 1, 2);
       viewW = w;
       viewH = h;
@@ -1287,13 +1345,20 @@ export default function Globe3D({
       );
       curViewOffsetY = clampedOffset;
       applyCameraProjection(w, h, curViewOffsetY);
-      renderer.setSize(w, h);
+      renderer.setPixelRatio(curDpr);
+      renderer.setSize(w, h, false);
       if (overlayCanvasRef.current) {
         overlayCanvasRef.current.width = Math.round(w * curDpr);
         overlayCanvasRef.current.height = Math.round(h * curDpr);
       }
     };
     window.addEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("resize", onResize);
+    const resizeObs =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => onResize())
+        : null;
+    resizeObs?.observe(container);
 
     // 60 FPS Render Loop
     let animId = 0;
@@ -1982,7 +2047,7 @@ export default function Globe3D({
       const [tfx, tfy, tfz] = latLngToVec3(cs.targetLat, cs.targetLng, 1.0);
       targetFocusDir.set(tfx, tfy, tfz).normalize();
 
-      if (pr.followPawn && (pr.showPawn3D || pr.selectedCityHasSmoke)) {
+      if (pr.followPawn && pr.showPawn3D) {
         const [pfx, pfy, pfz] = latLngToVec3(lp.lat, lp.lng, 1.0);
         pawnFocusDir.set(pfx, pfy, pfz).normalize();
         const angSepDeg =
@@ -2140,7 +2205,7 @@ export default function Globe3D({
           Math.min(1.15, 0.1 + altitude * 0.88)
         );
 
-        // 1. Collect All Visible 3D Cities
+        // 1. Collect All Visible Flat Black City Dots
         const visibleCityIds = new Set<number>();
         pr.highlightedCityIds.forEach((cid) => {
           const c = pr.world.cities[cid];
@@ -2151,71 +2216,56 @@ export default function Globe3D({
         if (pr.selectedCityId !== null && pr.world.cities[pr.selectedCityId]) {
           visibleCityIds.add(pr.selectedCityId);
         }
+        if (pr.focusedCityId !== null && pr.world.cities[pr.focusedCityId]) {
+          visibleCityIds.add(pr.focusedCityId);
+        }
 
         sr.city3DCache.forEach((entry, cid) => {
           if (!visibleCityIds.has(cid)) {
-            entry.rig.group.visible = false;
+            entry.group.visible = false;
           }
         });
-
-        let minVisibleCityDistKm = Infinity;
 
         visibleCityIds.forEach((cid) => {
           const city = pr.world.cities[cid];
           let entry = sr.city3DCache.get(cid);
           if (!entry) {
-            const rig = createSelectedCityModel();
-            rig.group.traverse((obj) => {
-              obj.renderOrder = 10;
-              sr.cityObjToCityMap.set(obj, city);
-            });
-            sr.cities3DGroup.add(rig.group);
-            entry = { rig, cityId: cid };
+            const group = new THREE.Group();
+            const dotMesh = new THREE.Mesh(sr.cityDotGeo, sr.cityDotMat);
+            dotMesh.renderOrder = 8;
+            const selRing = new THREE.Mesh(sr.citySelRingGeo, sr.citySelRingMat);
+            selRing.renderOrder = 8;
+            selRing.visible = false;
+            group.add(dotMesh);
+            group.add(selRing);
+            sr.cityObjToCityMap.set(dotMesh, city);
+            sr.cityObjToCityMap.set(selRing, city);
+            sr.cities3DGroup.add(group);
+            entry = { group, dotMesh, selRing, cityId: cid };
             sr.city3DCache.set(cid, entry);
           }
 
           const [cx, cy, cz] = latLngToVec3(
             city.lat,
             city.lng,
-            MINIATURE_SURFACE_R
+            CITY_DOT_SURFACE_R
           );
-          entry.rig.group.position.set(cx, cy, cz);
+          entry.group.position.set(cx, cy, cz);
           tmpNorm.set(cx, cy, cz).normalize();
           tmpEast.crossVectors(worldUp, tmpNorm);
           if (tmpEast.lengthSq() < 1e-6) tmpEast.set(1, 0, 0);
           else tmpEast.normalize();
           tmpNorth.crossVectors(tmpNorm, tmpEast).normalize();
-          entry.rig.group.quaternion.setFromRotationMatrix(
+          entry.group.quaternion.setFromRotationMatrix(
             tmpBasis.makeBasis(tmpEast, tmpNorth, tmpNorm)
           );
 
           const isSel = cid === pr.selectedCityId;
-          const cityScale = miniScale * (isSel ? 1.15 : 0.85);
-          entry.rig.group.scale.setScalar(cityScale);
-          entry.rig.plinthRing.visible = isSel;
-          entry.rig.portPier.visible = city.isPort;
-
-          const hasSmoke =
-            (isSel && pr.selectedCityHasSmoke) ||
-            (pr.showPawn3D &&
-              pr.isSettledInCity &&
-              pr.currentCityId === cid);
-          entry.rig.smokeGroup.visible = hasSmoke;
-          if (hasSmoke) {
-            entry.rig.smokePuffs.forEach((puff, idx) => {
-              const phase = (timeMs * 0.00055 + idx * 0.25) % 1.0;
-              puff.position.z = 0.017 + phase * 0.022;
-              puff.position.x = 0.0065 + Math.sin(phase * 4 + idx) * 0.0025;
-              puff.scale.setScalar(0.65 + phase * 0.85);
-            });
-          }
-
-          entry.rig.group.visible = true;
-
-          const dKm = haversineKm(lp.lat, lp.lng, city.lat, city.lng);
-          if (dKm < minVisibleCityDistKm) {
-            minVisibleCityDistKm = dKm;
-          }
+          const isFocused = cid === pr.focusedCityId;
+          const scaleMult = isSel ? 1.25 : isFocused ? 1.15 : 1.0;
+          entry.group.scale.setScalar(CITY_DOT_WORLD_RADIUS * scaleMult);
+          entry.selRing.visible = isSel;
+          entry.group.visible = true;
         });
 
         // 2. Clipped 100 km City Detection Disk (Disk ∩ Country OR Disk ∩ Sea when < 500 km!)
@@ -2320,14 +2370,9 @@ export default function Globe3D({
           });
         }
 
-        // 3. Player 3D Miniature & City Clip-Hiding
-        const clipRadiusKm = Math.max(22, Math.min(100, 88 * miniScale));
+        // 3. Player 3D Miniature (always visible in cities too — flat city dot sits cleanly underneath!)
         const isMovingNow = lp.speedRatio > 0.02;
-        const clipsWith3DCity =
-          !isMovingNow && minVisibleCityDistKm <= clipRadiusKm;
-
-        const shouldRenderPawn =
-          pr.showPawn3D && !pr.selectedCityHasSmoke && !clipsWith3DCity;
+        const shouldRenderPawn = pr.showPawn3D;
         sr.pawnGroup.visible = shouldRenderPawn;
         pawnModelRendered = shouldRenderPawn;
 
@@ -2445,6 +2490,8 @@ export default function Globe3D({
         if (octx2) {
           octx2.setTransform(curDpr, 0, 0, curDpr, 0, 0);
           octx2.clearRect(0, 0, screenW, screenH);
+          octx2.lineJoin = "round";
+          octx2.miterLimit = 2;
 
           // A. Static comparison view of all routes in 2D dots (Reveal Ledger)
           if (
@@ -2498,7 +2545,7 @@ export default function Globe3D({
             const fontSize = Math.round(
               Math.max(10, Math.min(22, apparentPx * 0.13))
             );
-            octx2.font = `600 ${fontSize}px "Cormorant Garamond", Georgia, serif`;
+            octx2.font = `700 ${fontSize}px "Cormorant Garamond", Georgia, serif`;
             const txt = cl.name.toUpperCase();
             const tw = octx2.measureText(txt).width;
             const box: [number, number, number, number] = [
@@ -2521,43 +2568,55 @@ export default function Globe3D({
             }
             placedLabelBoxes.push(box);
 
-            octx2.strokeStyle = "rgba(246, 238, 217, 0.85)";
-            octx2.lineWidth = 3.0;
-            octx2.strokeText(txt, scr.x, scr.y);
             octx2.fillStyle = cl.isSelected
-              ? "#7a1911"
-              : "rgba(38, 25, 14, 0.86)";
+              ? "#6e150e"
+              : "rgba(18, 13, 9, 0.90)";
             octx2.fillText(txt, scr.x, scr.y);
           }
 
-          // C. 3D Cities Screen Hit Targets & Historical Labels (with clickable name boxes!)
+          // C. Flat Black City Screen Hit Targets & Historical Labels (with clickable name boxes!)
           const cityHitTargets: {
             city: WorldCity;
             x: number;
             y: number;
             labelBox: [number, number, number, number] | null;
           }[] = [];
-          octx2.textAlign = "left";
           octx2.textBaseline = "middle";
 
           const visibleCities: WorldCity[] = [];
-          if (
-            pr.selectedCityId !== null &&
-            pr.world.cities[pr.selectedCityId]
-          ) {
-            visibleCities.push(pr.world.cities[pr.selectedCityId]);
-          }
+          const pushedCityIds = new Set<number>();
+          const pushVisCity = (cid: number | null | undefined) => {
+            if (cid === null || cid === undefined || pushedCityIds.has(cid)) return;
+            const c = pr.world.cities[cid];
+            if (!c) return;
+            pushedCityIds.add(cid);
+            visibleCities.push(c);
+          };
+          pushVisCity(pr.selectedCityId);
+          pushVisCity(pr.focusedCityId);
           pr.highlightedCityIds.forEach((cid) => {
             const c = pr.world.cities[cid];
             if (
-              cid !== pr.selectedCityId &&
               c &&
               (c.foundedJdn === null || pr.currentJdn >= c.foundedJdn)
             ) {
-              visibleCities.push(c);
+              pushVisCity(cid);
             }
           });
-          visibleCities.sort((a, b) => a.rank - b.rank);
+          visibleCities.sort((a, b) => {
+            const aPri =
+              a.id === pr.selectedCityId || a.id === pr.focusedCityId ? -1 : a.rank;
+            const bPri =
+              b.id === pr.selectedCityId || b.id === pr.focusedCityId ? -1 : b.rank;
+            return aPri - bPri;
+          });
+
+          const isCountrySelectedMode =
+            pr.countryVisibilityMode === "single_country_selected" &&
+            pr.selectedCityId === null;
+          const hideCountryCityNamesForZoom =
+            isCountrySelectedMode &&
+            altitude > COUNTRY_CITY_LABEL_ALTITUDE_THRESHOLD;
 
           const cityFontPx =
             altitude < 0.16 ? 14.5 : altitude < 0.45 ? 12.5 : 11;
@@ -2572,24 +2631,70 @@ export default function Globe3D({
             );
             if (!scr.visible) continue;
 
-            const displayCityName = getCityDisplayName(city, pr.currentJdn);
             const isSelCity = city.id === pr.selectedCityId;
-            octx2.font = isSelCity
-              ? `700 ${cityFontPx + 2}px "Cormorant Garamond", Georgia, serif`
-              : `600 ${cityFontPx}px "Crimson Pro", Georgia, serif`;
+            const isFocusedCity = city.id === pr.focusedCityId;
+            const isCurrentCity = city.id === pr.currentCityId;
+            const isPriorityCity = isSelCity || isFocusedCity || isCurrentCity;
+
+            // When a country is selected and zoomed out past halfway, keep black dots clickable but hide names
+            if (hideCountryCityNamesForZoom && !isPriorityCity) {
+              cityHitTargets.push({
+                city,
+                x: scr.x,
+                y: scr.y,
+                labelBox: null,
+              });
+              continue;
+            }
+
+            const displayCityName = getCityDisplayName(city, pr.currentJdn);
+            octx2.font =
+              isSelCity || isFocusedCity
+                ? `700 ${cityFontPx + 2}px "Cormorant Garamond", Georgia, serif`
+                : `600 ${cityFontPx}px "Crimson Pro", Georgia, serif`;
             const tw = octx2.measureText(displayCityName).width;
-            const lx = scr.x + (isSelCity ? 12 : 9);
-            const ly = scr.y + 1;
-            const cBox: [number, number, number, number] = [
-              lx - 2,
-              ly - cityFontPx * 0.55,
-              lx + tw + 2,
-              ly + cityFontPx * 0.55,
-            ];
+
+            // Place label on the landward side of coastal dots when east is sea & west is land
+            const eastLand = pr.world.isPointOnLand(city.lng + 0.35, city.lat);
+            const westLand = pr.world.isPointOnLand(city.lng - 0.35, city.lat);
+            const placeLeft = !eastLand && westLand;
+            // Exact perspective screen radius of the physical dot at this city's true distance from camera
+            const [cx3, cy3, cz3] = latLngToVec3(
+              city.lat,
+              city.lng,
+              CITY_DOT_SURFACE_R
+            );
+            const camToCityDist = Math.max(
+              0.015,
+              Math.hypot(
+                camera.position.x - cx3,
+                camera.position.y - cy3,
+                camera.position.z - cz3
+              )
+            );
+            const dotScaleMult = isSelCity ? 1.88 : isFocusedCity ? 1.15 : 1.0;
+            const dotScreenRadiusPx =
+              (CITY_DOT_WORLD_RADIUS * dotScaleMult * screenH) /
+              (camToCityDist * 0.768);
+            const offsetPx = Math.max(6, Math.round(dotScreenRadiusPx + 6));
+            const lx = placeLeft ? scr.x - offsetPx : scr.x + offsetPx;
+            const ly = scr.y + 0.5;
+            const cBox: [number, number, number, number] = placeLeft
+              ? [
+                  lx - tw - 2,
+                  ly - cityFontPx * 0.55,
+                  lx + 2,
+                  ly + cityFontPx * 0.55,
+                ]
+              : [
+                  lx - 2,
+                  ly - cityFontPx * 0.55,
+                  lx + tw + 2,
+                  ly + cityFontPx * 0.55,
+                ];
 
             const collides =
-              !isSelCity &&
-              city.id !== pr.currentCityId &&
+              !isPriorityCity &&
               placedLabelBoxes.some(
                 (b) =>
                   cBox[0] < b[2] &&
@@ -2600,10 +2705,8 @@ export default function Globe3D({
 
             if (!collides) {
               placedLabelBoxes.push(cBox);
-              octx2.strokeStyle = "rgba(246, 238, 217, 0.92)";
-              octx2.lineWidth = 3.0;
-              octx2.strokeText(displayCityName, lx, ly);
-              octx2.fillStyle = isSelCity ? "#8b261d" : "#140e08";
+              octx2.textAlign = placeLeft ? "right" : "left";
+              octx2.fillStyle = isSelCity ? "#7a1911" : "#111111";
               octx2.fillText(displayCityName, lx, ly);
               cityHitTargets.push({
                 city,
@@ -2759,7 +2862,10 @@ export default function Globe3D({
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
       dom.removeEventListener("wheel", onWheel);
+      window.removeEventListener("wheel", onGlobalPinchGuard, { capture: true });
       window.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("resize", onResize);
+      resizeObs?.disconnect();
       unifiedRegions.geometry.dispose();
       regionsMat.dispose();
       borderPools.coastGeometry.dispose();
@@ -2778,6 +2884,10 @@ export default function Globe3D({
       canalBankMat.dispose();
       trailGeo.dispose();
       trailMat.dispose();
+      cityDotGeo.dispose();
+      cityDotMat.dispose();
+      citySelRingGeo.dispose();
+      citySelRingMat.dispose();
       renderer.dispose();
     };
   }, [world, livePawnRef]);

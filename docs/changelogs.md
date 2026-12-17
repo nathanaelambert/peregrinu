@@ -1,12 +1,21 @@
 ## Future Updates
 1. The client polls the room every 2s or so. This should be changed where the client establishes a websocket with the room instead.
 2. Pressing "Begin Solo Expedition" takes a surprisingly long time. 
+3. ![clip land](image-11.png). The replay "optimal" cheats and clips through land while sailing. 
 
-3. It is difficult to visualize how exactly each Historical event affects a given country. 
-
-4. ![clip land](image-11.png). The replay "optimal" cheats and clips through land while sailing. 
-
-## 2026 Dec 16 15:05 - Deployment
+## 2026 Dec 16 - Deployment
+## 2026 Dec 16 15:40 - Cities
+1. Replace the 3D cities with a flat black dot. Show the appropriate 3D player shape when the player is in the city (Retiring changelogs#Exploration.3).
+2. When clicking a city in a popup (changelogs#Event_Interface.4) the city should be made visible on the map (and clickable), while not becoming selected and not changing the popup. The name must be shown as well. 
+3. When a country is selected. Show its cities as black dots but hide the names when the camera is zoomed out. Show the names when the camera is zoomed in. (threshold halfway between zoom max and zoom min).
+4. Country names are ugly. The "W" has a weird ![glitch](image-12.png). The "y" also has a weird ![glitch](image-13.png). Overall, I am unhappy with the names on the map. Shift the colors of countries to be lighter so a black text contrasts well enough without needing that ugly white border around titles. 
+5. Make the sea lighter, so black titles contrast decently with it.
+6. I want the city dots to be a physical size of the map and scale down when zooming out
+7. ![broken kazakstan](image-14.png). This looks like a hack that was introduced to respect the no city with no state rule. The border makes zero historical sense. This must be fixed. 
+8. Remove the automatic zoom when wandering or sailing close to a city, it's actually so annoying.
+9. There is a frame bug, where some of the controller and pop up are cropped out of the browser window. See ![screenshot](image-15.png).
+10. Every Historical Event must have a meaningful name, that is actually used by historians. No more "Border Change" name.
+--------------------------------------------------------------------------------------
 --------------------------------------------------------------------------------------
 ## 2026 Dec 14 10:30 - Historical Accuracy
 1. A lot of cities are missing and must be introduced into the game to capture historical region changes. For instance there is not enough cities in the Netherland to capture the details of austrian occupation in the early 19th century. There is no city in french guadeloupe. Empty lands are also a very important exploration area. Right now the swiss region of valais is correctly represented as not part of Switzerland in 1804. It appears to belong to nothing. The Valais Republic is missing. And there is no city like Sion to include that in the game. This is a systematic problem. It must be fixed systematically. The following principle must remain true: **"For every country: For every region that is lost or won during history: there must be a city to represent that transition."** A second principle that is important to settle situations that will arise is the following. **Unless a city is deserted and completely falls to ruin (which is very rare), cities do not appear or disappear out of thin air, and cities always belong to some sort of state.** Data that contradicts this principle shows more often than not something missing in the data that must be explored. Information must be gathered from the internet to fill those gaps systematically. The lack of precision also causes errors. For example, Beirut belongs to France until 2025.
@@ -16,8 +25,6 @@
 5. Perform full 1789–2025 timeline reconciliation: replace fuzzy substring polity matching (which mapped `"United Kingdom of Netherlands"` to the British Empire) with exact normalized-name → Wikidata QID mapping; reconcile post-guard-window CShapes 2.0 and `2025` modern borders against `ne_10m_admin_0_countries.geojson` (eliminating drift like Beirut staying French after 1943); and add Wikipedia-sourced curated events filling key Napoleonic and 19th-century gaps.
 6. Expand playable round start-date windows in `src/lib/solver.ts` to include a `1790–1875` window alongside `1900–1916`, `1936–1958`, and `1946–1990`.
 7. Add hard build-time invariant gates in `scripts/build_world_db.py` (fail build if any transfer block lacks an active city, any city is ever stateless, or any 2025 sovereign region mismatches Natural Earth) backed by a 200+ Wikipedia-verified city-date assertion suite.
---------------------------------------------------------------------------------------
-
 ## 2026 Dec 13 11:18 - Event Interface
 1. In the city popup: Remove the "belongs to land ({date})..." card.
 2. In the city popup: Filter the "Sovereignity List" to hide past countries (prior to the current date). **Principle: Exploration in a round only happens in the timeframe after the start of round date**.

@@ -67,7 +67,7 @@ export default function CountryInfoPopup({
   return (
     <div
       id="country-info-popup"
-      className="pointer-events-auto fixed top-20 right-5 z-30 w-84 sm:w-96 atlas-paper p-4 max-h-[calc(100vh-12rem)] flex flex-col"
+      className="pointer-events-auto fixed top-20 right-4 sm:right-5 z-30 w-[min(24rem,calc(100vw-2rem))] atlas-paper p-4 max-h-[calc(100dvh-6.5rem)] flex flex-col"
     >
       {/* Header */}
       <div

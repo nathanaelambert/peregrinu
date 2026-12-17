@@ -372,7 +372,7 @@ export default function AtlasEditorPage() {
     return (
       <div
         id="editor-loading-screen"
-        className="w-screen h-screen flex items-center justify-center"
+        className="fixed inset-0 w-full h-full flex items-center justify-center"
       >
         <div className="atlas-paper px-8 py-6 text-center">
           <div className="w-7 h-7 border-2 border-[#8b261d] border-t-transparent animate-spin mx-auto mb-3" />
@@ -390,7 +390,7 @@ export default function AtlasEditorPage() {
   return (
     <main
       id="atlas-editor-root"
-      className="relative w-screen h-screen overflow-hidden select-none"
+      className="fixed inset-0 w-full h-full overflow-hidden select-none"
     >
       <Globe3D
         world={loaded.world}

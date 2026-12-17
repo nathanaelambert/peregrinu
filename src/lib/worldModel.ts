@@ -21,6 +21,60 @@ const GRID_COLS = 72; // 5-degree longitude buckets
 const GRID_ROWS = 36; // 5-degree latitude buckets
 const CHECKPOINT_STRIDE = 12;
 
+/**
+ * Shifts a country hex color into a lighter antique-atlas pastel range (HSL L in [0.66, 0.78])
+ * while preserving its exact hue & relative saturation so crisp black map titles have high
+ * contrast without needing a white text outline.
+ */
+export function liftCountryColorToLightAtlas(hex: string): string {
+  const clean = (hex || "#b88456").replace("#", "");
+  const num = parseInt(clean, 16);
+  if (!Number.isFinite(num)) return "#d8c3a5";
+
+  const r = ((num >> 16) & 255) / 255;
+  const g = ((num >> 8) & 255) / 255;
+  const b = (num & 255) / 255;
+
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  let h = 0;
+  const l = (max + min) * 0.5;
+  let s = 0;
+
+  if (d > 1e-6) {
+    s = d / (1 - Math.abs(2 * l - 1));
+    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+    else if (max === g) h = ((b - r) / d + 2) / 6;
+    else h = ((r - g) / d + 4) / 6;
+  }
+
+  // Lift lightness cleanly into [0.66, 0.78] while keeping distinct pastel saturation
+  const lNorm = Math.max(0, Math.min(1, (l - 0.3) / 0.35));
+  const lOut = 0.66 + lNorm * 0.12;
+  const sOut = d > 1e-6 ? Math.max(0.34, Math.min(0.64, s * 0.92 + 0.08)) : 0.18;
+
+  const hue2rgb = (p: number, q: number, t: number) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  const q = lOut < 0.5 ? lOut * (1 + sOut) : lOut + sOut - lOut * sOut;
+  const p = 2 * lOut - q;
+  const ro = Math.round(hue2rgb(p, q, h + 1 / 3) * 255);
+  const go = Math.round(hue2rgb(p, q, h) * 255);
+  const bo = Math.round(hue2rgb(p, q, h - 1 / 3) * 255);
+
+  return (
+    "#" +
+    ((1 << 24) | (ro << 16) | (go << 8) | bo).toString(16).slice(1)
+  );
+}
+
 function decodeDeltaCoords(
   flat: number[],
   scale: number,
@@ -143,7 +197,10 @@ export class WorldModel {
     // 4. Polities, cities, seaNav, canals, events
     this.polities = {};
     for (const p of Object.values(meta.polities)) {
-      this.polities[p.id] = p;
+      this.polities[p.id] = {
+        ...p,
+        color: liftCountryColorToLightAtlas(p.color),
+      };
     }
     this.cities = meta.cities;
     this.citiesByRegion = new Map();
