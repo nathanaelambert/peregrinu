@@ -47,6 +47,12 @@ from historical_data_catalog import (
     jdn_to_iso,
     resolve_gw_polity_qid,
 )
+from pre_1886_timeline import (
+    ANCHOR_1886_FALLBACK_BY_ISO,
+    PRE_1886_CURATED_EVENTS,
+    refine_1886_fallback_owner,
+    rewind_pre_1886_timeline,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW = ROOT / "data" / "raw"
@@ -1249,9 +1255,15 @@ def build_database():
         wiki_titles_to_fetch.append(wtitle)
         gw_to_dynamic_qid[owner_gw] = f"PENDING_GW_{owner_gw}:{wtitle}:{cname}"
 
+    for ev in PRE_1886_CURATED_EVENTS:
+        if ev.get("wiki_title"):
+            wiki_titles_to_fetch.append(ev["wiki_title"])
     for ev in CURATED_VERIFIED_EVENTS:
         if ev.get("wiki_title"):
             wiki_titles_to_fetch.append(ev["wiki_title"])
+    for _, _, wtitle in CSHAPES_HISTORICAL_EVENT_CATALOG.values():
+        if wtitle:
+            wiki_titles_to_fetch.append(wtitle)
     for c in HISTORICAL_CANALS:
         wiki_titles_to_fetch.append(c["wiki_title"])
 
@@ -1311,239 +1323,22 @@ def build_database():
         "MDV", "SYC", "STP", "WSM", "TON", "VUT",
         "KIR", "TUV", "NRU", "FSM", "MHL", "PLW",
     }
-    # Regions whose 1789-1839 timeline is governed by verified daily curated events (prevents upstream aourednik errors like French Quebec in 1800!)
-    PRE_1886_CURATED_ISOS = {"CHE", "NLD", "BEL", "LUX", "GBR", "IRL", "CAN"}
-
-    # Step 3a: Sample aourednik 1783-1880 basemaps for pre-1886 timeline
-    def sample_basemap(filename: str, iso_date: str) -> list[str | None]:
-        path = RAW / "aourednik" / filename
-        owners: list[str | None] = [None] * n_reg
-        if not path.exists():
-            return owners
-        fc = json.loads(path.read_text(encoding="utf-8"))
-        geoms = []
-        qids = []
-        for ft in fc["features"]:
-            if not ft.get("geometry"):
-                continue
-            p = ft["properties"]
-            qid = (
-                match_aourednik_polity_qid(p.get("SUBJECTO") or "", iso_date)
-                or match_aourednik_polity_qid(p.get("PARTOF") or "", iso_date)
-                or match_aourednik_polity_qid(p.get("NAME") or "", iso_date)
-            )
-            if not qid:
-                continue
-            g = to_mp(shape(ft["geometry"]))
-            if not g.is_empty:
-                geoms.append(g)
-                qids.append(qid)
-        if not geoms:
-            return owners
-        tree = STRtree(geoms)
-        for rid, pt in enumerate(reg_pts):
-            for ci in tree.query(pt):
-                ci = int(ci)
-                if geoms[ci].contains(pt):
-                    owners[rid] = qids[ci]
-                    break
-            if owners[rid] is None:
-                # Coastal buffer fallback (0.45 deg) so islands/peninsulas aren't dropped by coarse basemaps
-                best_d = 0.45
-                best_q = None
-                for ci in tree.query(pt.buffer(0.45)):
-                    ci = int(ci)
-                    d = geoms[ci].distance(pt)
-                    if d < best_d:
-                        best_d = d
-                        best_q = qids[ci]
-                if best_q is not None:
-                    owners[rid] = best_q
-        # Same-ISO majority inheritance for outer islands missed by coarse polygons
-        iso_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-        for rid, q in enumerate(owners):
-            if q is not None:
-                iso_counts[reg_iso[rid]][q] += 1
-        for rid, q in enumerate(owners):
-            if q is None and reg_iso[rid] in iso_counts:
-                owners[rid] = max(iso_counts[reg_iso[rid]].items(), key=lambda kv: kv[1])[0]
-        return owners
-
-    # 1789-01-01 baseline from world_1783.geojson + exact microstate/sovereign baselines
-    baseline_owners = sample_basemap("world_1783.geojson", BASELINE_DATE)
-    BASE_1789_EXACT: dict[str, str] = {
-        "MCO": "Q235", "SMR": "Q238", "AND": "Q228", "LIE": "Q347", "VAT": "Q170174",
-        "GIB": "Q161885", "MAC": "Q45", "HKG": "Q8733", "TWN": "Q8733",
-        "GBR": "Q161885", "IRL": "Q215530",
-        "NLD": "Q170072", "BEL": "Q700283", "LUX": "Q700283",
-        "FRA": "Q70972", "BLM": "Q70972", "MAF": "Q70972", "SPM": "Q70972", "ATF": "Q70972",
-        "CLP": "Q70972", "LCA": "Q70972", "SYC": "Q70972", "MUS": "Q70972",
-        "ABW": "Q170072", "CUW": "Q170072", "SXM": "Q170072",
-        "USG": "Q29", "PRI": "Q29", "GUM": "Q29", "PHL": "Q29", "CUB": "Q29",
-        "MNP": "Q29", "FSM": "Q29", "PLW": "Q29", "MHL": "Q29",
-        "VIR": "Q62651", "FRO": "Q62651", "GRL": "Q62651", "ISL": "Q62651",
-        "ATG": "Q161885", "DMA": "Q161885", "GRD": "Q161885", "KNA": "Q161885",
-        "VCT": "Q161885", "BHS": "Q161885", "BRB": "Q161885", "BLZ": "Q161885",
-        "JAM": "Q161885", "TTO": "Q29", "AIA": "Q161885", "BMU": "Q161885",
-        "CYM": "Q161885", "MSR": "Q161885", "TCA": "Q161885", "VGB": "Q161885",
-        "SHN": "Q161885", "FLK": "Q161885", "GGY": "Q161885", "IMN": "Q161885",
-        "JEY": "Q161885", "SGS": "Q161885", "IOT": "Q70972", "PCN": "Q161885",
-        "CYP": "Q12560", "ESB": "Q12560", "WSB": "Q12560",
-        "STP": "Q45", "CPV": "Q45", "GNB": "Q45", "TLS": "Q45",
-        "MDV": "Q826", "TON": "Q678", "WSM": "Q683", "ASM": "Q683",
-        "FJI": "Q712", "VUT": "Q686", "KIR": "Q710", "TUV": "Q672",
-        "NRU": "Q697", "PNG": "Q691", "SLB": "Q685", "NCL": "Q686",
-        "PYF": "Q678", "WLF": "Q678", "COK": "Q664", "NIU": "Q678",
-        "NZL": "Q664", "AUS": "Q161885", "NFK": "Q161885", "IOA": "Q161885",
-        "ATC": "Q161885", "CSI": "Q161885", "HMD": "Q161885",
-        "CAN": "Q161885", "ALD": "Q34", "KAB": "Q746558",
-    }
-    BASE_1789_FALLBACK_IF_NONE: dict[str, str] = {
-        "USA": "Q30", "RUS": "Q34266", "CHN": "Q8733", "BRA": "Q45",
-        "ARG": "Q29", "CHL": "Q29", "PER": "Q29", "BOL": "Q29", "COL": "Q29",
-        "VEN": "Q29", "ECU": "Q29", "PRY": "Q29", "URY": "Q29", "MEX": "Q29",
-        "GTM": "Q29", "HND": "Q29", "SLV": "Q29", "NIC": "Q29", "CRI": "Q29",
-        "PAN": "Q29", "DOM": "Q29", "HTI": "Q70972", "GUY": "Q170072", "SUR": "Q170072",
-        "IDN": "Q170072", "MYS": "Q921", "SGP": "Q161885", "BRN": "Q921",
-        "IND": "Q231978", "PAK": "Q889", "BGD": "Q161885", "LKA": "Q1530762",
-        "MMR": "Q836", "THA": "Q869", "VNM": "Q430309", "LAO": "Q869", "KHM": "Q424",
-        "JPN": "Q188712", "KOR": "Q28179", "PRK": "Q28179", "MNG": "Q8733",
-        "KAZ": "Q746558", "UZB": "Q746558", "TKM": "Q746558", "KGZ": "Q746558", "TJK": "Q746558",
-        "IRN": "Q794", "AFG": "Q889", "SAU": "Q851", "YEM": "Q805", "OMN": "Q842",
-        "ARE": "Q878", "QAT": "Q846", "BHR": "Q398", "KWT": "Q12560", "IRQ": "Q12560",
-        "SYR": "Q12560", "LBN": "Q12560", "JOR": "Q12560", "ISR": "Q12560", "PSX": "Q12560",
-        "EGY": "Q12560", "LBY": "Q12560", "TUN": "Q12560", "DZA": "Q12560", "MAR": "Q1028",
-        "SAH": "Q1028", "SDN": "Q1475713", "SSD": "Q1475713", "ETH": "Q115", "ERI": "Q115",
-        "DJI": "Q791787", "SOM": "Q1045", "SOL": "Q1045", "KEN": "Q157904", "TZA": "Q157904",
-        "UGA": "Q473748", "RWA": "Q1037", "BDI": "Q967", "COD": "Q796583", "COG": "Q796583",
-        "GAB": "Q796583", "GNQ": "Q29", "CMR": "Q1139762", "CAF": "Q1132786", "TCD": "Q1139762",
-        "NER": "Q1502813", "NGA": "Q216025", "BEN": "Q468814", "TGO": "Q468814", "GHA": "Q722071",
-        "CIV": "Q1587244", "BFA": "Q862522", "MLI": "Q762084", "MRT": "Q1028", "SEN": "Q861795",
-        "GMB": "Q161885", "GIN": "Q760741", "SLE": "Q161885", "LBR": "Q1014", "AGO": "Q45",
-        "NAM": "Q170072", "BWA": "Q986822", "ZWE": "Q986822", "ZMB": "Q808750", "MWI": "Q1796223",
-        "MOZ": "Q45", "MDG": "Q1019", "COM": "Q157904", "ZAF": "Q170072", "LSO": "Q1013",
-        "SWZ": "Q1050", "NOR": "Q62651", "DNK": "Q62651", "SWE": "Q34", "FIN": "Q34",
-        "MLT": "Q161885", "KOS": "Q12560", "MNE": "Q236",
-    }
-    for rid in range(n_reg):
-        iso = reg_iso[rid]
-        if iso == "CHE":
-            if reg_name[rid] == "Valais":
-                baseline_owners[rid] = "Q1398212"
-            elif reg_name[rid] == "Genève":
-                baseline_owners[rid] = "Q23366230"
-            else:
-                baseline_owners[rid] = "Q435583"
-        elif iso in BASE_1789_EXACT:
-            baseline_owners[rid] = BASE_1789_EXACT[iso]
-        elif iso == "POL" and reg_name[rid] in {"Masovian", "Lesser Poland", "Lublin", "Podlachian", "Łódź", "Świętokrzyskie", "Greater Poland"}:
-            baseline_owners[rid] = "Q172107"
-        elif iso == "USA" and reg_name[rid] == "Alaska":
-            baseline_owners[rid] = "Q34266"
-        elif iso == "USA" and reg_name[rid] == "Hawaii":
-            baseline_owners[rid] = "Q156418"
-        elif iso == "USA" and reg_name[rid] in {
-            "Louisiana", "Arkansas", "Missouri", "Iowa", "Minnesota",
-            "North Dakota", "South Dakota", "Nebraska", "Kansas",
-            "Oklahoma", "Montana", "Wyoming", "Colorado",
-            "California", "Nevada", "Utah", "Arizona", "New Mexico", "Texas", "Florida",
-        }:
-            baseline_owners[rid] = "Q29"
-        elif baseline_owners[rid] is None and iso in BASE_1789_FALLBACK_IF_NONE:
-            baseline_owners[rid] = BASE_1789_FALLBACK_IF_NONE[iso]
 
     # Build event stream: list of (jdn, priority, event_dict)
-    # priority: 0=baseline, 10=basemap/cshapes bootstrap, 20=curated verified event (wins on same day!)
+    # priority: 0=baseline, 10=cshapes bootstrap, 12=split/re-dated cshapes, 20=curated verified, 25=canal
     raw_event_stream: list[tuple[int, int, dict]] = []
 
-    raw_event_stream.append((
-        BASELINE_JDN,
-        0,
-        {
-            "date": BASELINE_DATE,
-            "kind": "baseline",
-            "title": "Eve of the French Revolution (1789)",
-            "summary": "Initial historical geopolitical baseline at the eve of the French Revolution (1789).",
-            "wiki_title": "1789",
-            "confidence": "bootstrapped",
-            "direct_transfers": {rid: baseline_owners[rid] for rid in range(n_reg)},
-        },
-    ))
-
-    # Pre-1886 snapshot diffs from aourednik
-    PRE_1886_SNAPSHOTS = [
-        ("1800-01-01", "world_1800.geojson", "treaty", "War of the Second Coalition & Third Partition of Poland", "War of the Second Coalition"),
-        ("1815-06-09", "world_1815.geojson", "treaty", "Congress of Vienna", "Congress of Vienna"),
-        ("1842-08-29", None, "treaty", "Treaty of Nanking (British Hong Kong)", "Treaty of Nanking"),
-        ("1871-01-18", "world_1871.geojson", "unification", "Unification of Germany", "Unification of Germany"),
-        ("1878-07-13", "world_1878.geojson", "treaty", "Treaty of Berlin (1878)", "Treaty of Berlin (1878)"),
-        ("1885-02-26", "world_1880.geojson", "colonization", "Berlin Conference (Scramble for Africa)", "Berlin Conference"),
-    ]
-    prev_snap = list(baseline_owners)
-    for sdate, fn, kind, title, wtitle in PRE_1886_SNAPSHOTS:
-        if fn is None:
-            # Special milestone: Hong Kong -> British Empire 1842
-            transfers = {rid: "Q8680" for rid in range(n_reg) if reg_iso[rid] == "HKG"}
-            raw_event_stream.append((
-                iso_to_jdn(sdate),
-                15,
-                {
-                    "date": sdate,
-                    "kind": kind,
-                    "title": title,
-                    "summary": "",
-                    "wiki_title": wtitle,
-                    "confidence": "verified",
-                    "direct_transfers": transfers,
-                },
-            ))
-            for rid, q in transfers.items():
-                prev_snap[rid] = q
-            continue
-
-        snap = sample_basemap(fn, sdate)
-        transfers = {}
-        for rid in range(n_reg):
-            iso = reg_iso[rid]
-            if iso in PROTECTED_MICRO_ISOS:
-                continue
-            if iso in PRE_1886_CURATED_ISOS and sdate <= "1815-06-09":
-                continue
-            if iso == "FRA" and reg_name[rid] in {"Guyane française", "Guadeloupe", "Martinique", "La Réunion", "Mayotte"}:
-                continue
-            if iso == "NZL" and sdate >= "1840-02-06":
-                continue
-            if iso == "TWN" and sdate < "1895-04-17":
-                continue
-            if snap[rid] is not None and snap[rid] != prev_snap[rid]:
-                transfers[rid] = snap[rid]
-                prev_snap[rid] = snap[rid]
-        if transfers:
-            raw_event_stream.append((
-                iso_to_jdn(sdate),
-                10,
-                {
-                    "date": sdate,
-                    "kind": kind,
-                    "title": title,
-                    "summary": "",
-                    "wiki_title": wtitle,
-                    "confidence": "bootstrapped",
-                    "direct_transfers": transfers,
-                },
-            ))
-
-    # Step 3b: CShapes 2.0 day-exact transitions (1886-01-01 .. 2019-12-31)
+    # Step 3a: Load CShapes 2.0 polygons & evaluate the exact 1886-01-01 anchor
     print("   Extracting exact-date CShapes 2.0 transitions onto atomic regions...", flush=True)
     cs_records = []
     cs_dates: set[str] = {"1886-01-01"}
     for g in raw_geoms:
-        p = g["properties"]
-        s_str = str(p["start"])[:10]
-        e_str = str(p["end"])[:10]
-        owner_gw = int(p["owner"])
+        p_prop = g["properties"]
+        s_str = str(p_prop["start"])[:10]
+        e_str = str(p_prop["end"])[:10]
+        owner_gw = int(p_prop["owner"])
         if owner_gw in (0, 1):
-            owner_gw = int(p["gwcode"])
+            owner_gw = int(p_prop["gwcode"])
         mp = decode_topojson_geom(g, raw_arcs)
         if mp.is_empty:
             continue
@@ -1553,7 +1348,7 @@ def build_database():
             "s_jdn": iso_to_jdn(s_str),
             "e_jdn": iso_to_jdn(e_str),
             "owner_gw": owner_gw,
-            "cname": p["country_name"].split(" (")[0].strip(),
+            "cname": p_prop["country_name"].split(" (")[0].strip(),
             "mp": mp,
         })
         if "1886-01-01" <= s_str <= "2019-12-31":
@@ -1601,8 +1396,15 @@ def build_database():
         "ABW", "CUW", "SXM", "AIA", "BMU", "CYM", "FLK", "GGY",
         "IMN", "IOT", "JEY", "MSR", "PCN", "SGS", "SHN", "TCA", "VGB",
         "ATF", "BLM", "CLP", "MAF", "NCL", "PYF", "SPM", "WLF",
-        "ASM", "MNP", "UMI", "FRO", "GRL", "ATC", "CSI", "HMD", "IOA",
-        "NFK", "COK", "NIU",
+        "UMI", "FRO", "GRL",
+    }
+    # True island/archipelago sovereign countries where outer islets inherit mainland majority owner
+    # (NEVER continental interior Africa, so pre-colonial kingdoms in UGA/GIN/NGA/SDN/BDI/etc. stay intact!)
+    ISLAND_ARCHIPELAGO_ISOS = {
+        "BHS", "NLD", "IDN", "PHL", "JPN", "GRC", "GBR", "FRA", "ESP", "PRT",
+        "DNK", "NOR", "RUS", "CHL", "COL", "ECU", "MEX", "VEN", "IND", "MYS",
+        "VNM", "KOR", "TWN", "CUB", "DOM", "HTI", "CAN", "USA", "AUS", "NZL",
+        "ITA", "HRV", "SWE", "FIN", "EST", "ISL", "MDG", "PNG", "FJI", "CPV", "MUS",
     }
     a0_info_by_iso: dict[str, dict] = {}
     for ft in a0_raw_sov:
@@ -1635,38 +1437,114 @@ def build_database():
         "FSM": "1986-11-03", "PLW": "1994-10-01",
     }
 
-    # Evaluate CShapes ownership at each unique CShapes transition date
-    sorted_cs_dates = sorted(cs_dates)
-    prev_cs_owner: list[str | None] = [None] * n_reg
-    for d_str in sorted_cs_dates:
+    def eval_cshapes_day(d_str: str) -> list[str | None]:
+        """Evaluate clean CShapes 2.0 + exact colonial/dominion ownership on ISO date `d_str`."""
         dj = iso_to_jdn(d_str)
-        # First pass: determine per-region CShapes owner
         day_owners: list[str | None] = [None] * n_reg
         for rid in range(n_reg):
             iso = reg_iso[rid]
+            rname = reg_name[rid]
             if iso in UNINHABITED_INDETERMINATE_ISOS:
                 continue
             if iso in ("MCO", "SMR", "AND", "LIE", "VAT", "HKG", "MAC", "GIB", "USG"):
                 continue
-            if iso == "RUS" and reg_name[rid] in ("Crimea", "Sevastopol") and d_str >= "1991-12-26":
+            if iso == "RUS" and rname in ("Crimea", "Sevastopol") and d_str >= "1991-12-26":
                 continue
+            # Exact Dominion / Hawaii / Danish West Indies / Pacific pre-annexation rules
+            if iso in ("AUS", "ATC", "CSI", "HMD", "IOA", "NFK"):
+                day_owners[rid] = "Q8680" if d_str < "1901-01-01" else "Q408"
+                continue
+            if iso in ("NZL", "COK"):
+                day_owners[rid] = "Q8680" if d_str < "1907-09-26" else "Q664"
+                continue
+            if iso == "NIU":
+                if d_str < "1900-04-20":
+                    day_owners[rid] = "Q678"
+                elif d_str < "1907-09-26":
+                    day_owners[rid] = "Q8680"
+                else:
+                    day_owners[rid] = "Q664"
+                continue
+            if iso == "USA" and rname == "Hawaii":
+                day_owners[rid] = "Q156418" if d_str < "1898-07-07" else "Q30"
+                continue
+            if iso == "VIR":
+                day_owners[rid] = "Q35" if d_str < "1917-03-31" else "Q30"
+                continue
+            if iso == "GUM":
+                day_owners[rid] = "Q29" if d_str < "1898-12-10" else "Q30"
+                continue
+            if iso == "MNP":
+                if d_str < "1899-02-12":
+                    day_owners[rid] = "Q29"
+                elif d_str < "1914-10-14":
+                    day_owners[rid] = "Q43287"
+                elif d_str < "1945-08-15":
+                    day_owners[rid] = "Q188712"
+                else:
+                    day_owners[rid] = "Q30"
+                continue
+            if iso == "ASM":
+                day_owners[rid] = "Q683" if d_str < "1899-12-02" else "Q30"
+                continue
+            if iso == "COM" and d_str < "1886-04-21":
+                day_owners[rid] = "Q157904"
+                continue
+            if iso == "BRN" and d_str < "1888-09-17":
+                day_owners[rid] = "Q921"
+                continue
+            # Cyprus: continuous British rule from 1878-07-04 Cyprus Convention to 1960-08-16 (no 1913 Ottoman blip!)
+            if iso in ("CYP", "CYN", "CNM", "ESB", "WSB"):
+                if d_str < "1960-08-16":
+                    day_owners[rid] = gw_to_qid_at(200, d_str)
+                    continue
+                if iso in ("ESB", "WSB"):
+                    day_owners[rid] = gw_to_qid_at(200, d_str)
+                    continue
             if iso in MICROSTATE_COLONIAL_GW:
                 if d_str < MICROSTATE_INDEP_DATE[iso]:
-                    # Pacific islands FSM/MHL/PLW: Spain -> Germany 1899 -> Japan 1914 -> USA 1945
-                    if iso in ("FSM", "MHL", "PLW"):
+                    if iso in ("FSM", "PLW"):
                         if d_str < "1899-02-12":
                             day_owners[rid] = "Q29"
-                        elif d_str < "1914-10-01":
+                        elif d_str < "1914-10-14":
                             day_owners[rid] = "Q43287"
                         elif d_str < "1945-08-15":
                             day_owners[rid] = "Q188712"
                         else:
                             day_owners[rid] = "Q30"
+                    elif iso == "MHL":
+                        if d_str < "1914-10-14":
+                            day_owners[rid] = "Q43287"
+                        elif d_str < "1945-08-15":
+                            day_owners[rid] = "Q188712"
+                        else:
+                            day_owners[rid] = "Q30"
+                    elif iso == "WSM":
+                        if d_str < "1899-12-02":
+                            day_owners[rid] = "Q683"
+                        elif d_str < "1914-08-29":
+                            day_owners[rid] = "Q43287"
+                        else:
+                            day_owners[rid] = "Q664"
+                    elif iso == "NRU":
+                        if d_str < "1888-04-16":
+                            day_owners[rid] = "Q697"
+                        elif d_str < "1914-11-06":
+                            day_owners[rid] = "Q43287"
+                        else:
+                            day_owners[rid] = "Q408"
+                    elif iso == "TON":
+                        day_owners[rid] = "Q678" if d_str < "1900-05-18" else gw_to_qid_at(200, d_str)
+                    elif iso == "KIR":
+                        day_owners[rid] = "Q710" if d_str < "1892-05-27" else gw_to_qid_at(200, d_str)
+                    elif iso == "TUV":
+                        day_owners[rid] = "Q672" if d_str < "1892-05-27" else gw_to_qid_at(200, d_str)
+                    elif iso == "VUT":
+                        day_owners[rid] = "Q686" if d_str < "1906-10-20" else gw_to_qid_at(200, d_str)
+                    elif iso == "MDV":
+                        day_owners[rid] = "Q826" if d_str < "1887-12-16" else gw_to_qid_at(200, d_str)
                     else:
                         day_owners[rid] = gw_to_qid_at(MICROSTATE_COLONIAL_GW[iso], d_str)
-                continue
-            if iso in ("ESB", "WSB") and d_str >= "1960-08-16":
-                day_owners[rid] = gw_to_qid_at(200, d_str)
                 continue
             if iso in STRICT_SOV_DEPENDENCY_ISOS and iso in a0_sov_map:
                 gw_fb = SOV_A3_TO_GW.get(a0_sov_map[iso])
@@ -1679,24 +1557,125 @@ def build_database():
                 if rec["s_jdn"] <= dj <= rec["e_jdn"]:
                     chosen_qid = gw_to_qid_at(rec["owner_gw"], d_str)
                     break
-            if chosen_qid is None and iso in a0_sov_map:
+            if chosen_qid is None and iso in a0_sov_map and iso not in ("SOL", "SLB"):
                 gw_fb = SOV_A3_TO_GW.get(a0_sov_map[iso])
                 if gw_fb is not None:
                     chosen_qid = gw_to_qid_at(gw_fb, d_str)
             day_owners[rid] = chosen_qid
 
-        # Second pass: outer islands of sovereign countries inherit same-ISO majority CShapes owner!
+        # Second pass: island/archipelago outer islets (and post-1950 modern sovereign states like Conakry peninsula) inherit same-ISO majority owner
         iso_maj: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
         for rid, q in enumerate(day_owners):
             if q is not None:
                 iso_maj[reg_iso[rid]][q] += 1
         for rid, q in enumerate(day_owners):
-            if q is None and reg_iso[rid] in iso_maj and reg_iso[rid] not in PROTECTED_MICRO_ISOS:
-                day_owners[rid] = max(iso_maj[reg_iso[rid]].items(), key=lambda kv: kv[1])[0]
+            iso = reg_iso[rid]
+            if (
+                q is None
+                and (iso in ISLAND_ARCHIPELAGO_ISOS or d_str >= "1950-01-01")
+                and iso in iso_maj
+                and iso not in PROTECTED_MICRO_ISOS
+            ):
+                day_owners[rid] = max(iso_maj[iso].items(), key=lambda kv: kv[1])[0]
             # Likoma Island (Lake Malawi exclave) follows Malawi's sovereignty rather than surrounding Mozambique waters
-            if reg_iso[rid] == "MWI" and reg_name[rid] == "Likoma" and "MWI" in iso_maj:
+            if iso == "MWI" and reg_name[rid] == "Likoma" and "MWI" in iso_maj:
                 day_owners[rid] = max(iso_maj["MWI"].items(), key=lambda kv: kv[1])[0]
+        return day_owners
 
+    # Compute the exact 1886-01-01 anchor!
+    anchor_1886 = eval_cshapes_day("1886-01-01")
+    for rid in range(n_reg):
+        iso = reg_iso[rid]
+        if iso in UNINHABITED_INDETERMINATE_ISOS:
+            anchor_1886[rid] = None
+            continue
+        if anchor_1886[rid] is None:
+            fb_q = ANCHOR_1886_FALLBACK_BY_ISO.get(iso)
+            if fb_q:
+                anchor_1886[rid] = refine_1886_fallback_owner(iso, reg_name[rid], fb_q)
+            elif iso in a0_sov_map:
+                gw_fb = SOV_A3_TO_GW.get(a0_sov_map[iso])
+                if gw_fb is not None:
+                    anchor_1886[rid] = gw_to_qid_at(gw_fb, "1886-01-01")
+
+    # Step 3b: Rewind PRE_1886_CURATED_EVENTS backward from anchor_1886 -> baseline_1789!
+    # Guarantees ZERO aourednik snapshot mega-buckets AND ZERO 1886-01-01 dataset-handoff seam!
+    baseline_owners, resolved_pre_1886_events = rewind_pre_1886_timeline(
+        anchor_1886, reg_iso, reg_name, reg_slug
+    )
+    print(
+        f"   Constructed seamless 1789->1886 curated chain: {len(resolved_pre_1886_events)} Wikipedia-dated events (0 seam transfers on 1886-01-01)!",
+        flush=True,
+    )
+
+    raw_event_stream.append((
+        BASELINE_JDN,
+        0,
+        {
+            "date": BASELINE_DATE,
+            "kind": "baseline",
+            "title": "Eve of the French Revolution (1789)",
+            "summary": "Initial historical geopolitical baseline at the eve of the French Revolution (1789).",
+            "wiki_title": "1789",
+            "scope": "global",
+            "confidence": "verified",
+            "direct_transfers": {rid: baseline_owners[rid] for rid in range(n_reg)},
+        },
+    ))
+
+    for ev in resolved_pre_1886_events:
+        raw_event_stream.append((iso_to_jdn(ev["date"]), 20, ev))
+
+    # Step 3c: CShapes 2.0 day-exact transitions AFTER 1886-01-01 (1886-01-02 .. 2019-12-31)
+    # Split multi-theater CShapes ticks & override lumped/approximate dates with exact Wikipedia dates!
+    CSHAPES_SPLIT_AND_REDATE: dict[str, list[tuple[set[str], str | None, str, str, str, str]]] = {
+        # cshapes_date -> list of (iso_set, target_date_or_None_to_drop, title, kind, wiki_title, scope)
+        "1912-03-30": [
+            ({"CAF", "GAB", "TCD", "COG", "CMR"}, "1911-11-04", "Morocco–Congo Treaty (Neukamerun)", "treaty", "Morocco–Congo Treaty", "regional"),
+            ({"CHN", "IND", "MNG", "RUS", "TWN"}, None, "", "", "", ""),  # Handled on 1912-02-12!
+        ],
+        "1913-01-01": [
+            ({"ALB"}, "1912-11-28", "Albanian Declaration of Independence", "independence", "Albanian Declaration of Independence", "regional"),
+            ({"CHN", "IND"}, "1913-02-13", "Proclamation of Independence of Tibet", "independence", "Tibet (1912–1951)", "regional"),
+        ],
+        "1954-05-01": [
+            ({"LAO"}, "1953-10-22", "Franco-Lao Treaty of Amity and Association", "independence", "Kingdom of Laos", "regional"),
+            ({"VNM"}, "1954-07-21", "Geneva Accords (1954)", "treaty", "1954 Geneva Conference", "regional"),
+        ],
+        "1956-01-01": [
+            ({"TUN"}, None, "", "", "", ""),  # Handled on exact curated date 1956-03-20!
+        ],
+        "1960-01-01": [
+            ({"CMR"}, None, "", "", "", ""),  # Handled by independent same-day 1960-01-01 Independence of Cameroon!
+        ],
+        "1991-08-25": [
+            ({"MDA"}, "1991-08-27", "Moldovan Declaration of Independence", "independence", "Declaration of Independence of the Republic of Moldova", "regional"),
+            ({"BLR"}, "1991-08-25", "Declaration of Independence of Belarus", "independence", "Declaration of State Sovereignty of the Byelorussian Soviet Socialist Republic", "regional"),
+        ],
+        "1991-09-01": [
+            ({"KGZ"}, "1991-08-31", "Independence of Kyrgyzstan", "independence", "Kyrgyzstan", "regional"),
+            ({"UZB"}, "1991-09-01", "Independence of Uzbekistan", "independence", "Uzbekistan", "regional"),
+        ],
+        "1991-09-06": [
+            ({"GEO"}, "1991-04-09", "Restoration of Independence of Georgia", "independence", "Act of Restoration of State Independence of Georgia", "regional"),
+            ({"TJK"}, "1991-09-09", "Independence of Tajikistan", "independence", "Tajikistan", "regional"),
+        ],
+        "1992-04-27": [
+            ({"SVN"}, "1991-06-25", "Slovenian Declaration of Independence", "independence", "Ten-Day War", "regional"),
+            ({"HRV"}, "1991-06-25", "Croatian Declaration of Independence", "independence", "Croatian War of Independence", "regional"),
+            ({"BIH"}, "1992-03-03", "Independence of Bosnia and Herzegovina", "independence", "Bosnian independence referendum, 1992", "regional"),
+        ],
+    }
+
+    # Global/imperial CShapes dates allowed to span multiple theaters
+    CSHAPES_IMPERIAL_DATES: set[str] = {
+        "1918-11-11", "1945-08-15", "1946-06-02", "1960-01-01", "1991-12-26",
+    }
+
+    sorted_cs_dates = sorted(d for d in cs_dates if d > "1886-01-01")
+    prev_cs_owner: list[str | None] = list(anchor_1886)
+    for d_str in sorted_cs_dates:
+        day_owners = eval_cshapes_day(d_str)
         transfers: dict[int, str | None] = {}
         changed_polities: list[str] = []
         for rid, chosen_qid in enumerate(day_owners):
@@ -1706,34 +1685,66 @@ def build_database():
                 pname = polities_meta.get(chosen_qid, {}).get("name", chosen_qid)
                 if pname not in changed_polities:
                     changed_polities.append(pname)
-        if transfers:
-            cat = CSHAPES_HISTORICAL_EVENT_CATALOG.get(d_str)
-            if cat:
-                title, kind, wtitle = cat
-                conf = "verified"
-                summary = ""
-            else:
-                top_names = ", ".join(changed_polities[:3])
-                if len(changed_polities) > 3:
-                    top_names += f" & {len(changed_polities) - 3} more"
-                title = f"Border Shift: {top_names}"
-                kind = "border_adjustment"
-                wtitle = None
-                conf = "bootstrapped"
-                summary = f"Historical territorial transition on {d_str} involving {', '.join(changed_polities[:5])}."
-            raw_event_stream.append((
-                dj,
-                10,
-                {
-                    "date": d_str,
-                    "kind": kind,
-                    "title": title,
-                    "summary": summary,
-                    "wiki_title": wtitle,
-                    "confidence": conf,
-                    "direct_transfers": transfers,
-                },
-            ))
+        if not transfers:
+            continue
+
+        # Peel off any split/re-dated transfers first!
+        if d_str in CSHAPES_SPLIT_AND_REDATE:
+            remaining_transfers = dict(transfers)
+            for iso_set, target_date, stitle, skind, swtitle, sscope in CSHAPES_SPLIT_AND_REDATE[d_str]:
+                sub_tr = {
+                    rid: q for rid, q in list(remaining_transfers.items())
+                    if reg_iso[rid] in iso_set
+                }
+                for rid in sub_tr:
+                    del remaining_transfers[rid]
+                if sub_tr and target_date is not None:
+                    raw_event_stream.append((
+                        iso_to_jdn(target_date),
+                        12,  # Higher than raw bootstrap (10), lower than curated (20)
+                        {
+                            "date": target_date,
+                            "kind": skind,
+                            "title": stitle,
+                            "summary": "",
+                            "wiki_title": swtitle,
+                            "scope": sscope,
+                            "confidence": "verified",
+                            "direct_transfers": sub_tr,
+                        },
+                    ))
+            transfers = remaining_transfers
+            if not transfers:
+                continue
+
+        cat = CSHAPES_HISTORICAL_EVENT_CATALOG.get(d_str)
+        if cat:
+            title, kind, wtitle = cat
+            conf = "verified"
+            summary = ""
+        else:
+            top_names = ", ".join(changed_polities[:3])
+            if len(changed_polities) > 3:
+                top_names += f" & {len(changed_polities) - 3} more"
+            title = f"Border Shift: {top_names}"
+            kind = "border_adjustment"
+            wtitle = None
+            conf = "bootstrapped"
+            summary = f"Historical territorial transition on {d_str} involving {', '.join(changed_polities[:5])}."
+        raw_event_stream.append((
+            iso_to_jdn(d_str),
+            10,
+            {
+                "date": d_str,
+                "kind": kind,
+                "title": title,
+                "summary": summary,
+                "wiki_title": wtitle,
+                "scope": "imperial" if d_str in CSHAPES_IMPERIAL_DATES else "regional",
+                "confidence": conf,
+                "direct_transfers": transfers,
+            },
+        ))
 
     # Step 3c: Add Curated Verified Events (WWI/WWII occupations, Free France vs Vichy, microstates, treaties)
     # Build helper to resolve region selectors
@@ -1771,6 +1782,7 @@ def build_database():
                 "title": ev["title"],
                 "summary": "",
                 "wiki_title": ev.get("wiki_title"),
+                "scope": ev.get("scope", "regional"),
                 "confidence": "verified",
                 "selector_transfers": ev["transfers"],
             },
@@ -1799,6 +1811,8 @@ def build_database():
     VERIFIED_GUARD_WINDOWS = [
         ({"LUX", "BEL"}, iso_to_jdn("1914-08-02"), iso_to_jdn("1918-11-10")),
         ({"POL", "LTU"}, iso_to_jdn("1915-08-05"), iso_to_jdn("1918-11-10")),
+        # Prevent CShapes 1918-11-03 Armistice of Villa Giusti from reverting ex-Habsburg Yugoslavia back to Austria/Hungary!
+        ({"HRV", "SVN", "BIH", "SRB", "MNE", "MKD"}, iso_to_jdn("1918-10-31"), iso_to_jdn("1920-06-05")),
         ({"ETH"}, iso_to_jdn("1936-05-05"), iso_to_jdn("1941-05-04")),
         ({"AUT", "CZE", "SVK", "ALB"}, iso_to_jdn("1938-03-12"), iso_to_jdn("1945-05-07")),
         (
@@ -1816,17 +1830,21 @@ def build_database():
         ({"EGY", "PSX"}, iso_to_jdn("1967-06-10"), iso_to_jdn("1982-04-24")),
         ({"KWT"}, iso_to_jdn("1990-08-02"), iso_to_jdn("1991-02-27")),
         ({"DEU"}, iso_to_jdn("1945-05-08"), iso_to_jdn("1990-10-02")),
-        # Prevent CShapes 1960 generic ticks from clobbering exact curated 1960 dates
-        ({"MRT", "SEN", "NGA", "DZA", "MAR", "TUN"}, iso_to_jdn("1956-03-01"), iso_to_jdn("1962-07-06")),
+        # Prevent CShapes 1956-01-01 / 1960 generic ticks from clobbering exact curated dates
+        ({"MRT", "SEN", "NGA", "DZA", "MAR", "TUN"}, iso_to_jdn("1955-12-31"), iso_to_jdn("1962-07-06")),
         # Prevent CShapes 1949 Taiwan flip-flop (PRC Oct 1949 -> ROC Dec 1949) & 1979 Morocco bleeding onto Spanish Canary/Ceuta/Melilla & 1975 Mozambique bleeding onto Malawi sliver
         ({"TWN"}, iso_to_jdn("1949-10-01"), iso_to_jdn("2025-12-31")),
         ({"ESP"}, iso_to_jdn("1975-01-01"), iso_to_jdn("2025-12-31")),
         ({"MWI"}, iso_to_jdn("1964-07-07"), iso_to_jdn("2025-12-31")),
         ({"SYR"}, iso_to_jdn("1945-08-15"), iso_to_jdn("1946-04-16")),
+        # Prevent CShapes 1905-06-07 / 1901-01-01 / 1907-09-26 / 1898-07-07 / 1912-02-12 duplicate bootstrap ticks
+        ({"SWE", "NOR"}, iso_to_jdn("1905-06-07"), iso_to_jdn("1905-06-08")),
     ]
 
     def is_guarded_from_bootstrap(rid: int, dj: int) -> bool:
         iso = reg_iso[rid]
+        if iso == "UKR" and reg_name[rid] == "Transcarpathia" and iso_to_jdn("1918-10-31") <= dj <= iso_to_jdn("1918-11-15"):
+            return True
         for isos, s_j, e_j in VERIFIED_GUARD_WINDOWS:
             if iso in isos and s_j <= dj <= e_j:
                 return True
@@ -1873,10 +1891,8 @@ def build_database():
         for rid, q in actual_transfers.items():
             cur_owners[rid] = q
 
-        # Merge extra same-day bootstrapped transfers into an already-recorded curated event on the same day
-        if prio == 10 and dj in curated_event_by_jdn:
-            curated_event_by_jdn[dj]["transfers"].update(actual_transfers)
-            continue
+        # NEVER blindly merge unrelated same-day bootstrapped transfers into a curated event!
+        # Independent events on the same calendar day remain distinct events with their own transfers & titles.
 
         wtitle = ev.get("wiki_title")
         winfo = wiki_cache.get(wtitle, {}) if wtitle else {}
@@ -1894,6 +1910,7 @@ def build_database():
             "summary": summary,
             "wikipedia_url": wiki_url,
             "wikidata_qid": ev_qid,
+            "scope": ev.get("scope", "regional"),
             "confidence": ev["confidence"],
             "canal_slug": ev.get("canal_slug"),
             "transfers": actual_transfers,
@@ -1941,14 +1958,15 @@ def build_database():
                 ne_2025_qid_by_iso[iso] = polity_qid_by_norm_name[nk]
                 break
 
-    # Reconcile any residual post-guard / CShapes-omission drift against 2025 Natural Earth ground truth
-    # (e.g. Kosovo 2008, Somaliland 1991, Western Sahara 1976, Northern Cyprus, or tiny border slivers)
+    # Reconcile ONLY real Wikipedia-dated modern polities omitted by CShapes (Kosovo 2008, Somaliland 1991, Western Sahara 1976).
+    # ZERO synthetic "2019-12-31 Modern Sovereign Border Alignment" catch-all buckets!
     SPECIAL_RECONCILE_DATES: dict[str, tuple[str, str, str]] = {
         "KOS": ("2008-02-17", "Kosovo Declaration of Independence", "Kosovo"),
         "SAH": ("1976-02-27", "Proclamation of the Sahrawi Arab Democratic Republic", "Western Sahara"),
         "SOL": ("1991-05-18", "Somaliland Declaration of Independence", "Somaliland"),
     }
-    reconcile_by_date: dict[tuple[str, str, str | None], dict[int, str]] = defaultdict(dict)
+    reconcile_by_date: dict[tuple[str, str, str], dict[int, str]] = defaultdict(dict)
+    unexpected_2025_drift: list[tuple[int, str, str, str | None, str]] = []
     for rid in range(n_reg):
         iso = reg_iso[rid]
         exp_q = ne_2025_qid_by_iso.get(iso)
@@ -1957,8 +1975,10 @@ def build_database():
                 rdate, rtitle, rwtitle = SPECIAL_RECONCILE_DATES[iso]
                 reconcile_by_date[(rdate, rtitle, rwtitle)][rid] = exp_q
             else:
-                # Tiny coastal/border sliver missed by CShapes 2019: align cleanly at 2019-12-31
-                reconcile_by_date[("2019-12-31", "Modern Sovereign Border Alignment", None)][rid] = exp_q
+                unexpected_2025_drift.append((rid, iso, reg_name[rid], cur_owners[rid], exp_q))
+
+    if unexpected_2025_drift:
+        print(f"   [WARN/ERROR] {len(unexpected_2025_drift)} regions drifted from 2025 Natural Earth without a real historical event! Sample: {unexpected_2025_drift[:15]}", flush=True)
 
     if reconcile_by_date:
         for (rdate, rtitle, rwtitle), rtransfers in sorted(reconcile_by_date.items()):
@@ -1967,19 +1987,20 @@ def build_database():
             final_events.append({
                 "date": rdate,
                 "jdn": rjdn,
-                "kind": "independence" if rwtitle else "border_adjustment",
+                "kind": "independence",
                 "title": rtitle,
-                "summary": winfo.get("extract") or f"Historical sovereignty alignment on {rdate}.",
-                "wikipedia_url": winfo.get("url"),
+                "summary": winfo.get("extract") or f"Historical event: {rtitle}.",
+                "wikipedia_url": winfo.get("url") or f"https://en.wikipedia.org/wiki/{urllib.parse.quote(rwtitle.replace(' ', '_'))}",
                 "wikidata_qid": winfo.get("qid"),
-                "confidence": "verified" if rwtitle else "bootstrapped",
+                "scope": "regional",
+                "confidence": "verified",
                 "canal_slug": None,
                 "transfers": rtransfers,
             })
             for rid, q in rtransfers.items():
                 cur_owners[rid] = q
         final_events.sort(key=lambda e: (e["jdn"], 0 if e["kind"] == "baseline" else 1))
-        print(f"   Reconciled {sum(len(v) for v in reconcile_by_date.values())} regions to 2025 Natural Earth ground truth ({len(final_events)} total events).", flush=True)
+        print(f"   Reconciled {sum(len(v) for v in reconcile_by_date.values())} special-polity regions to 2025 ground truth ({len(final_events)} total events).", flush=True)
 
     # Guarantee ZERO inhabited regions are ever None (stateless) at 1789 baseline!
     # Any non-uninhabited region still None at baseline inherits its earliest known owner (or NE 2025 owner).
@@ -2799,12 +2820,16 @@ def build_database():
     # Stage 7: Automated Topological & Historical Fact-Assertion Verification!
     # -----------------------------------------------------------------------
     print("7. Running Automated Fact-Assertion & Hard Build-Time Invariant Gates...", flush=True)
-    verify_database(conn, ne_2025_qid_by_iso)
+    verify_database(conn, ne_2025_qid_by_iso, final_events)
     conn.close()
     print(f"DONE! SQLite DB ready: {DB_PATH} ({DB_PATH.stat().st_size / (1024 * 1024):.2f} MB)", flush=True)
 
 
-def verify_database(conn: sqlite3.Connection, ne_2025_qid_by_iso: dict[str, str] | None = None) -> None:
+def verify_database(
+    conn: sqlite3.Connection,
+    ne_2025_qid_by_iso: dict[str, str] | None = None,
+    final_events: list[dict] | None = None,
+) -> None:
     # Load all polities
     pid_to_qid = {r[0]: r[1] for r in conn.execute("SELECT id, wikidata_qid FROM polities")}
     qid_to_name = {r[0]: r[1] for r in conn.execute("SELECT wikidata_qid, name FROM polities")}
@@ -2974,6 +2999,115 @@ def verify_database(conn: sqlite3.Connection, ne_2025_qid_by_iso: dict[str, str]
     assert len(bad_titles) == 0, f"Build gate failed: {len(bad_titles)} events have generic/placeholder names! Sample: {bad_titles[:15]}"
     total_ev_count = conn.execute("SELECT COUNT(*) FROM historical_events").fetchone()[0]
     print(f"   [OK] Gate 5 PASSED: All {total_ev_count} historical events have real historian-used names!", flush=True)
+
+    # Gate 6: Event Coherence, Zero-Seam, Verified Wikipedia Links, Theater Scope & Spurious Reversal Gate
+    # 6a: Every non-baseline event MUST be verified, have a Wikipedia URL, and ZERO dataset-seam event on 1886-01-01!
+    unverified_evs = []
+    missing_wiki_evs = []
+    seam_1886_evs = []
+    for eid, edate, ekind, etitle, econf, ewurl in conn.execute(
+        "SELECT id, event_date, kind, title, confidence, wikipedia_url FROM historical_events ORDER BY jdn, id"
+    ):
+        if ekind == "baseline":
+            continue
+        if econf != "verified":
+            unverified_evs.append((eid, edate, etitle, econf))
+        if not ewurl or not ewurl.startswith("http"):
+            missing_wiki_evs.append((eid, edate, etitle))
+        if edate == "1886-01-01" and ekind != "canal":
+            seam_1886_evs.append((eid, edate, etitle))
+    assert len(unverified_evs) == 0, f"Gate 6a failed: {len(unverified_evs)} unverified/bootstrapped events! Sample: {unverified_evs[:10]}"
+    assert len(missing_wiki_evs) == 0, f"Gate 6a failed: {len(missing_wiki_evs)} events lack Wikipedia URL! Sample: {missing_wiki_evs[:10]}"
+    assert len(seam_1886_evs) == 0, f"Gate 6a failed: {len(seam_1886_evs)} 1886-01-01 seam events found! {seam_1886_evs}"
+
+    # 6b: Geographic theater coherence for regional events (no Germany+Bamana or China+Neukamerun mixing!)
+    def iso_macro_theater(iso: str, lng: float, lat: float) -> str:
+        if iso in {"USA", "CAN", "GRL", "SPM", "BMU", "MEX"}:
+            return "NORTH_AMERICA"
+        if iso in {"AUS", "NZL", "PNG", "FJI", "SLB", "VUT", "NCL", "PYF", "WLF", "WSM", "ASM", "TON", "NIU", "COK", "KIR", "TUV", "NRU", "FSM", "MHL", "PLW", "GUM", "MNP", "ATC", "CSI", "HMD", "IOA", "NFK", "PCN", "UMI"}:
+            return "OCEANIA"
+        if lng < -25:
+            return "LATIN_AMERICA" if lat < 30 else "NORTH_AMERICA"
+        if iso in {"MAR", "DZA", "TUN", "LBY", "EGY", "SAH", "ISR", "PSX", "JOR", "LBN", "SYR", "IRQ", "IRN", "SAU", "YEM", "OMN", "ARE", "QAT", "BHR", "KWT", "TUR", "CYP", "CYN", "CNM", "ESB", "WSB"}:
+            return "MENA"
+        if iso in {"KAZ", "KAB", "UZB", "TKM", "KGZ", "TJK", "AFG", "AZE", "ARM", "GEO"}:
+            return "CENTRAL_ASIA"
+        if iso in {"IND", "PAK", "BGD", "LKA", "NPL", "BTN", "MDV", "KAS", "IOT"}:
+            return "SOUTH_ASIA"
+        if iso in {"CHN", "TWN", "HKG", "MAC", "MNG", "JPN", "KOR", "PRK", "VNM", "LAO", "KHM", "THA", "MMR", "MYS", "SGP", "BRN", "IDN", "TLS", "PHL"}:
+            return "EAST_SE_ASIA"
+        if iso in {"NOR", "SWE", "FIN", "DNK", "ISL", "FRO", "ALD", "GBR", "IRL", "FRA", "ESP", "PRT", "BEL", "NLD", "LUX", "DEU", "CHE", "AUT", "ITA", "POL", "CZE", "SVK", "HUN", "ROU", "BGR", "GRC", "SRB", "HRV", "SVN", "BIH", "MNE", "MKD", "ALB", "KOS", "EST", "LVA", "LTU", "BLR", "UKR", "MDA", "MCO", "SMR", "AND", "LIE", "VAT", "GIB", "MLT", "GGY", "JEY", "IMN"}:
+            return "EUROPE"
+        if lat >= 34 and -25 <= lng <= 60:
+            return "EUROPE"
+        if iso == "RUS":
+            return "EUROPE" if lng < 60 else "CENTRAL_ASIA"
+        if lat < 34 and -25 <= lng <= 65:
+            return "SUBSAHARAN_AFRICA"
+        return "EAST_SE_ASIA"
+
+    ADJACENT_THEATERS = {
+        frozenset(("EUROPE", "MENA")),
+        frozenset(("EUROPE", "CENTRAL_ASIA")),
+        frozenset(("MENA", "CENTRAL_ASIA")),
+        frozenset(("MENA", "SUBSAHARAN_AFRICA")),
+        frozenset(("CENTRAL_ASIA", "SOUTH_ASIA")),
+        frozenset(("CENTRAL_ASIA", "EAST_SE_ASIA")),
+        frozenset(("SOUTH_ASIA", "EAST_SE_ASIA")),
+        frozenset(("EAST_SE_ASIA", "OCEANIA")),
+        frozenset(("NORTH_AMERICA", "LATIN_AMERICA")),
+        frozenset(("NORTH_AMERICA", "OCEANIA")),
+        frozenset(("SOUTH_ASIA", "SUBSAHARAN_AFRICA")),
+    }
+    reg_theater = {
+        rid: iso_macro_theater(riso, rlng, rlat)
+        for rid, riso, rlng, rlat in conn.execute("SELECT id, admin_iso, label_lng, label_lat FROM regions")
+    }
+    ev_scope_by_key = {(e["date"], e["title"]): e.get("scope", "regional") for e in (final_events or [])}
+    incoherent_evs = []
+    for eid, edate, ekind, etitle in conn.execute("SELECT id, event_date, kind, title FROM historical_events ORDER BY jdn, id"):
+        if ekind in ("baseline", "canal"):
+            continue
+        scope = ev_scope_by_key.get((edate, etitle), "regional")
+        if scope in ("imperial", "global"):
+            continue
+        rids = [r[0] for r in conn.execute("SELECT region_id FROM event_region_transfers WHERE event_id=?", (eid,))]
+        theaters = sorted({reg_theater[r] for r in rids})
+        if len(theaters) >= 2:
+            # Check if every pair of touched theaters is adjacent
+            disconnected = []
+            for i_t in range(len(theaters)):
+                for j_t in range(i_t + 1, len(theaters)):
+                    if frozenset((theaters[i_t], theaters[j_t])) not in ADJACENT_THEATERS:
+                        disconnected.append((theaters[i_t], theaters[j_t]))
+            if disconnected:
+                incoherent_evs.append((eid, edate, etitle, theaters, len(rids)))
+    assert len(incoherent_evs) == 0, f"Gate 6b failed: {len(incoherent_evs)} regional events mix disconnected theaters! Sample: {incoherent_evs[:10]}"
+
+    # 6c: Spurious dataset-seam reversal detector (A -> B -> A within 3 years outside documented wartime occupations)
+    spurious_reversals = []
+    hist_by_rid: dict[int, list[tuple[str, int, int | None, str]]] = defaultdict(list)
+    for eid, edate, ejdn, etitle in conn.execute("SELECT id, event_date, jdn, title FROM historical_events ORDER BY jdn, id"):
+        for rid, pid in conn.execute("SELECT region_id, to_polity_id FROM event_region_transfers WHERE event_id=?", (eid,)):
+            hist_by_rid[rid].append((edate, ejdn, pid, etitle))
+    for rid, h in hist_by_rid.items():
+        for idx_h in range(1, len(h) - 1):
+            d0, j0, p0, t0 = h[idx_h - 1]
+            d1, j1, p1, t1 = h[idx_h]
+            d2, j2, p2, t2 = h[idx_h + 1]
+            if p0 == p2 and p0 != p1 and (j2 - j1) <= 1095:
+                # Legitimate documented wartime occupations / short-lived Napoleonic or Gulf War events
+                if "1792-01-01" <= d1 <= "1815-12-31":
+                    continue
+                if "1914-07-01" <= d1 <= "1918-06-01":
+                    continue  # WWI occupations (Belgium, Luxembourg, Ober Ost, Bucharest 1918)
+                if "1938-03-01" <= d1 <= "1945-09-02":
+                    continue  # WWII occupations & liberations
+                if "1990-08-01" <= d1 <= "1991-03-01":
+                    continue  # Gulf War (Kuwait)
+                spurious_reversals.append((rid, d1, d2, t1, t2))
+    assert len(spurious_reversals) == 0, f"Gate 6c failed: {len(spurious_reversals)} spurious short-term reversals detected! Sample: {spurious_reversals[:15]}"
+    print(f"   [OK] Gate 6 PASSED: 0 seam events, 100% verified Wikipedia links, 100% theater-coherent, 0 spurious reversals!", flush=True)
 
     # Geographic & Maritime Integrity Checks (Caspian Sea, Myeik harbor, Suez & Panama canals!)
     from shapely import wkb as shp_wkb

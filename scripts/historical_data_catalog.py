@@ -611,6 +611,12 @@ def resolve_gw_polity_qid(gw_code: int, iso_date: str) -> str | None:
         return "Q188712" if iso_date < "1945-09-02" else "Q17"
     if gw_code == 325:
         return "Q172579" if iso_date < "1946-06-02" else "Q38"
+    if gw_code == 380:
+        return "Q62589" if iso_date < "1905-06-07" else "Q34"
+    if gw_code == 563:
+        return "Q550374"  # Transvaal (unified QID)
+    if gw_code == 564:
+        return "Q218023"  # Orange Free State (unified QID)
     if gw_code == 345:
         if iso_date < "1918-12-01":
             return "Q403"
@@ -795,306 +801,49 @@ EAST_CHINA_JAPAN_1937_PROVINCES = {
 #   {"from_polity": "Q..."}                       -> all regions currently held by that polity
 # ---------------------------------------------------------------------------
 CURATED_VERIFIED_EVENTS: list[dict] = [
-    # --- 1789 - 1885 Milestone Events ---
+    # --- Late 19th & Early 20th Century Colonial, Dominion & Regime Milestones (1886 - 1917) ---
+    # (All 1789-1885 events live in scripts/pre_1886_timeline.py, anchored seamlessly to 1886-01-01 CShapes 2.0)
     {
-        "date": "1792-09-22",
-        "kind": "regime_change",
-        "title": "Proclamation of the French First Republic",
-        "wiki_title": "French First Republic",
-        "transfers": [({"from_polity": "Q70972"}, "Q58296")],
-    },
-    {
-        "date": "1793-02-14",
-        "kind": "annexation",
-        "title": "French Annexation of Monaco",
-        "wiki_title": "History of Monaco",
-        "transfers": [({"isos": ["MCO"]}, "Q58296")],
-    },
-    {
-        "date": "1795-01-19",
-        "kind": "regime_change",
-        "title": "Batavian Revolution (Proclamation of the Batavian Republic)",
-        "wiki_title": "Batavian Revolution",
-        "transfers": [({"isos": ["NLD"]}, "Q188553")],
-    },
-    {
-        "date": "1795-10-01",
-        "kind": "annexation",
-        "title": "French Annexation of the Austrian Netherlands",
-        "wiki_title": "Austrian Netherlands",
-        "transfers": [
-            (
-                {
-                    "isos": ["BEL", "LUX"],
-                    "iso_names": {"NLD": {"Limburg"}},
-                },
-                "Q58296",
-            )
-        ],
-    },
-    {
-        "date": "1798-04-12",
-        "kind": "regime_change",
-        "title": "Proclamation of the Helvetic Republic & Annexation of Geneva",
-        "wiki_title": "Helvetic Republic",
-        "transfers": [
-            ({"isos": ["CHE"]}, "Q206696"),
-            ({"iso_names": {"CHE": {"Genève"}}}, "Q58296"),
-        ],
-    },
-    {
-        "date": "1801-01-01",
-        "kind": "unification",
-        "title": "Acts of Union 1800 (United Kingdom of Great Britain and Ireland)",
-        "wiki_title": "Acts of Union 1800",
-        "transfers": [
-            ({"from_polity": "Q161885"}, "Q8680"),
-            ({"from_polity": "Q215530"}, "Q8680"),
-            ({"isos": ["GBR", "IRL"]}, "Q8680"),
-        ],
-    },
-    {
-        "date": "1802-08-30",
-        "kind": "independence",
-        "title": "Proclamation of the Valais Republic",
-        "wiki_title": "Valais Republic",
-        "transfers": [({"iso_names": {"CHE": {"Valais"}}}, "Q1398212")],
-    },
-    {
-        "date": "1803-02-19",
-        "kind": "treaty",
-        "title": "Act of Mediation (Restoration of the Swiss Confederation)",
-        "wiki_title": "Act of Mediation",
-        "transfers": [({"from_polity": "Q206696"}, "Q39")],
-    },
-    {
-        "date": "1803-04-30",
-        "kind": "treaty",
-        "title": "Louisiana Purchase",
-        "wiki_title": "Louisiana Purchase",
-        "transfers": [
-            (
-                {
-                    "iso_names": {
-                        "USA": {
-                            "Louisiana", "Arkansas", "Missouri", "Iowa", "Minnesota",
-                            "North Dakota", "South Dakota", "Nebraska", "Kansas",
-                            "Oklahoma", "Montana", "Wyoming", "Colorado",
-                        }
-                    }
-                },
-                "Q30",
-            )
-        ],
-    },
-    {
-        "date": "1804-05-18",
-        "kind": "regime_change",
-        "title": "Proclamation of the First French Empire",
-        "wiki_title": "First French Empire",
-        "transfers": [({"from_polity": "Q58296"}, "Q71084")],
-    },
-    {
-        "date": "1804-08-11",
-        "kind": "regime_change",
-        "title": "Proclamation of the Austrian Empire",
-        "wiki_title": "Austrian Empire",
-        "transfers": [({"from_polity": "Q153136"}, "Q131964")],
-    },
-    {
-        "date": "1806-06-05",
-        "kind": "regime_change",
-        "title": "Establishment of the Kingdom of Holland",
-        "wiki_title": "Kingdom of Holland",
-        "transfers": [({"from_polity": "Q188553"}, "Q212278")],
-    },
-    {
-        "date": "1810-07-09",
-        "kind": "annexation",
-        "title": "French Annexation of the Kingdom of Holland",
-        "wiki_title": "Kingdom of Holland",
-        "transfers": [({"from_polity": "Q212278"}, "Q71084")],
-    },
-    {
-        "date": "1810-12-13",
-        "kind": "annexation",
-        "title": "French Annexation of the Valais Republic (Simplon)",
-        "wiki_title": "Valais Republic",
-        "transfers": [({"iso_names": {"CHE": {"Valais"}}}, "Q71084")],
-    },
-    {
-        "date": "1814-05-30",
-        "kind": "treaty",
-        "title": "Treaty of Paris (1814)",
-        "wiki_title": "Treaty of Paris (1814)",
-        "transfers": [
-            ({"from_polity": "Q71084"}, "Q142"),
-            ({"isos": ["MCO"]}, "Q235"),
-            ({"isos": ["CHE"]}, "Q39"),
-            ({"isos": ["NLD"]}, "Q55"),
-        ],
-    },
-    {
-        "date": "1815-06-09",
-        "kind": "treaty",
-        "title": "Congress of Vienna (United Kingdom of the Netherlands & Swiss Neutrality)",
-        "wiki_title": "Congress of Vienna",
-        "transfers": [
-            ({"isos": ["NLD", "BEL", "LUX"]}, "Q15864"),
-            ({"isos": ["CHE"]}, "Q39"),
-            ({"isos": ["MCO"]}, "Q235"),
-        ],
-    },
-    {
-        "date": "1804-01-01",
-        "kind": "independence",
-        "title": "Haitian Declaration of Independence",
-        "wiki_title": "Haitian Revolution",
-        "transfers": [({"isos": ["HTI"]}, "Q790")],
-    },
-    {
-        "date": "1816-07-09",
-        "kind": "independence",
-        "title": "Argentine Declaration of Independence",
-        "wiki_title": "Argentine Declaration of Independence",
-        "transfers": [({"isos": ["ARG"]}, "Q414")],
-    },
-    {
-        "date": "1818-02-12",
-        "kind": "independence",
-        "title": "Chilean Declaration of Independence",
-        "wiki_title": "Chilean Declaration of Independence",
-        "transfers": [({"isos": ["CHL"]}, "Q298")],
-    },
-    {
-        "date": "1821-07-28",
-        "kind": "independence",
-        "title": "Peruvian Declaration of Independence",
-        "wiki_title": "Peruvian War of Independence",
-        "transfers": [({"isos": ["PER"]}, "Q419")],
-    },
-    {
-        "date": "1821-09-27",
-        "kind": "independence",
-        "title": "Mexican War of Independence (Treaty of Córdoba)",
-        "wiki_title": "Mexican War of Independence",
-        "transfers": [
-            (
-                {
-                    "isos": ["MEX"],
-                    "iso_names": {
-                        "USA": {
-                            "California", "Nevada", "Utah", "Arizona",
-                            "New Mexico", "Texas",
-                        }
-                    },
-                },
-                "Q96",
-            )
-        ],
-    },
-    {
-        "date": "1822-09-07",
-        "kind": "independence",
-        "title": "Independence of Brazil",
-        "wiki_title": "Independence of Brazil",
-        "transfers": [({"isos": ["BRA"]}, "Q155")],
-    },
-    {
-        "date": "1830-07-05",
+        "date": "1886-04-21",
         "kind": "colonization",
-        "title": "French Conquest of Algiers",
-        "wiki_title": "French conquest of Algeria",
-        "transfers": [({"isos": ["DZA"]}, "Q142")],
+        "title": "French Protectorate of the Comoros",
+        "wiki_title": "Comoros",
+        "transfers": [({"isos": ["COM"]}, "Q142")],
     },
     {
-        "date": "1867-07-01",
-        "kind": "independence",
-        "title": "Canadian Confederation",
-        "wiki_title": "Canadian Confederation",
-        "transfers": [({"isos": ["CAN"]}, "Q16")],
+        "date": "1887-12-16",
+        "kind": "colonization",
+        "title": "British Protectorate of the Maldives",
+        "wiki_title": "Maldives",
+        "transfers": [({"isos": ["MDV"]}, "Q8680")],
     },
     {
-        "date": "1830-02-03",
-        "kind": "independence",
-        "title": "London Protocol (Greek Independence)",
-        "wiki_title": "Greek War of Independence",
-        "transfers": [({"isos": ["GRC"]}, "Q41")],
+        "date": "1888-04-16",
+        "kind": "colonization",
+        "title": "German Annexation of Nauru",
+        "wiki_title": "Nauru",
+        "transfers": [({"isos": ["NRU"]}, "Q43287")],
     },
     {
-        "date": "1830-10-04",
-        "kind": "independence",
-        "title": "Belgian Revolution",
-        "wiki_title": "Belgian Revolution",
-        "transfers": [
-            ({"isos": ["BEL"]}, "Q31"),
-            ({"isos": ["NLD", "LUX"]}, "Q55"),
-        ],
-    },
-    {
-        "date": "1839-04-19",
+        "date": "1888-09-17",
         "kind": "treaty",
-        "title": "Treaty of London (1839) — Independence of Luxembourg",
-        "wiki_title": "Treaty of London (1839)",
-        "transfers": [({"isos": ["LUX"]}, "Q32")],
+        "title": "British Protectorate of Brunei",
+        "wiki_title": "Protectorate Agreement of 1888",
+        "transfers": [({"isos": ["BRN"]}, "Q8680")],
     },
     {
-        "date": "1840-02-06",
-        "kind": "treaty",
-        "title": "Treaty of Waitangi (British New Zealand)",
-        "wiki_title": "Treaty of Waitangi",
-        "transfers": [({"isos": ["NZL"]}, "Q8680")],
+        "date": "1892-05-27",
+        "kind": "colonization",
+        "title": "British Protectorate of the Gilbert and Ellice Islands",
+        "wiki_title": "Gilbert and Ellice Islands",
+        "transfers": [({"isos": ["KIR", "TUV"]}, "Q8680")],
     },
     {
-        "date": "1848-02-02",
-        "kind": "treaty",
-        "title": "Treaty of Guadalupe Hidalgo",
-        "wiki_title": "Treaty of Guadalupe Hidalgo",
-        "transfers": [
-            (
-                {
-                    "iso_names": {
-                        "USA": {
-                            "California", "Nevada", "Utah", "Arizona",
-                            "New Mexico", "Texas",
-                        }
-                    }
-                },
-                "Q30",
-            )
-        ],
-    },
-    {
-        "date": "1861-03-17",
-        "kind": "unification",
-        "title": "Unification of Italy",
-        "wiki_title": "Unification of Italy",
-        "transfers": [({"isos": ["ITA"]}, "Q172579")],
-    },
-    {
-        "date": "1867-05-29",
-        "kind": "regime_change",
-        "title": "Austro-Hungarian Compromise of 1867",
-        "wiki_title": "Austro-Hungarian Compromise of 1867",
-        "transfers": [({"from_polity": "Q131964"}, "Q28513")],
-    },
-    {
-        "date": "1867-10-18",
-        "kind": "treaty",
-        "title": "Alaska Purchase",
-        "wiki_title": "Alaska Purchase",
-        "transfers": [({"iso_names": {"USA": {"Alaska"}}}, "Q30")],
-    },
-    {
-        "date": "1871-01-18",
-        "kind": "unification",
-        "title": "Unification of Germany",
-        "wiki_title": "Unification of Germany",
-        "transfers": [
-            ({"from_polity": "Q27306"}, "Q43287"),
-            ({"isos": ["DEU"]}, "Q43287"),
-            ({"iso_names": {"FRA": ALSACE_LORRAINE_DEPTS}}, "Q43287"),
-        ],
+        "date": "1893-06-15",
+        "kind": "colonization",
+        "title": "British Solomon Islands Protectorate",
+        "wiki_title": "British Solomon Islands",
+        "transfers": [({"isos": ["SLB"]}, "Q8680")],
     },
     {
         "date": "1895-04-17",
@@ -1104,11 +853,57 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
         "transfers": [({"isos": ["TWN"]}, "Q188712")],
     },
     {
+        "date": "1898-07-07",
+        "kind": "annexation",
+        "title": "Newlands Resolution (Annexation of Hawaii)",
+        "wiki_title": "Newlands Resolution",
+        "transfers": [({"iso_names": {"USA": {"Hawaii"}}}, "Q30")],
+    },
+    {
         "date": "1898-12-10",
         "kind": "treaty",
         "title": "Treaty of Paris (1898) — Spanish–American War",
-        "wiki_title": "Spanish–American War",
-        "transfers": [({"isos": ["PRI", "GUM", "PHL"]}, "Q30")],
+        "wiki_title": "Treaty of Paris (1898)",
+        "scope": "imperial",
+        "transfers": [({"isos": ["PRI", "GUM", "PHL", "CUB"]}, "Q30")],
+    },
+    {
+        "date": "1899-02-12",
+        "kind": "treaty",
+        "title": "German–Spanish Treaty (1899)",
+        "wiki_title": "German–Spanish Treaty (1899)",
+        "transfers": [({"isos": ["FSM", "MNP", "PLW"]}, "Q43287")],
+    },
+    {
+        "date": "1899-12-02",
+        "kind": "treaty",
+        "title": "Tripartite Convention (Partition of Samoa)",
+        "wiki_title": "Tripartite Convention",
+        "transfers": [
+            ({"isos": ["ASM"]}, "Q30"),
+            ({"isos": ["WSM"]}, "Q43287"),
+        ],
+    },
+    {
+        "date": "1900-04-20",
+        "kind": "colonization",
+        "title": "British Protectorate of Niue",
+        "wiki_title": "Niue",
+        "transfers": [({"isos": ["NIU"]}, "Q8680")],
+    },
+    {
+        "date": "1900-05-18",
+        "kind": "treaty",
+        "title": "Treaty of Friendship (British Protectorate of Tonga)",
+        "wiki_title": "Tonga",
+        "transfers": [({"isos": ["TON"]}, "Q8680")],
+    },
+    {
+        "date": "1901-01-01",
+        "kind": "independence",
+        "title": "Federation of Australia",
+        "wiki_title": "Federation of Australia",
+        "transfers": [({"isos": ["AUS", "ATC", "CSI", "HMD", "IOA", "NFK"]}, "Q408")],
     },
     {
         "date": "1903-02-23",
@@ -1118,10 +913,62 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
         "transfers": [({"isos": ["USG"]}, "Q30")],
     },
     {
+        "date": "1905-06-07",
+        "kind": "dissolution",
+        "title": "Dissolution of the Union between Norway and Sweden",
+        "wiki_title": "Dissolution of the union between Norway and Sweden",
+        "transfers": [
+            ({"isos": ["SWE"]}, "Q34"),
+            ({"isos": ["NOR"]}, "Q20"),
+        ],
+    },
+    {
+        "date": "1906-10-20",
+        "kind": "treaty",
+        "title": "Anglo-French Condominium of the New Hebrides",
+        "wiki_title": "New Hebrides",
+        "transfers": [({"isos": ["VUT"]}, "Q8680")],
+    },
+    {
+        "date": "1907-09-26",
+        "kind": "independence",
+        "title": "Dominion of New Zealand",
+        "wiki_title": "Dominion of New Zealand",
+        "transfers": [({"isos": ["NZL", "COK", "NIU"]}, "Q664")],
+    },
+    {
+        "date": "1912-02-12",
+        "kind": "regime_change",
+        "title": "Abdication of the Xuantong Emperor (Republic of China)",
+        "wiki_title": "Xinhai Revolution",
+        "transfers": [({"from_polity": "Q8733"}, "Q13426199")],
+    },
+    {
+        "date": "1914-08-29",
+        "kind": "occupation",
+        "title": "Occupation of German Samoa (WWI)",
+        "wiki_title": "Occupation of German Samoa",
+        "transfers": [({"isos": ["WSM"]}, "Q664")],
+    },
+    {
+        "date": "1914-10-14",
+        "kind": "occupation",
+        "title": "Japanese Occupation of German Micronesia (WWI)",
+        "wiki_title": "South Seas Mandate",
+        "transfers": [({"isos": ["FSM", "MHL", "MNP", "PLW"]}, "Q188712")],
+    },
+    {
+        "date": "1914-11-06",
+        "kind": "occupation",
+        "title": "Australian Capture of German Nauru (WWI)",
+        "wiki_title": "History of Nauru",
+        "transfers": [({"isos": ["NRU"]}, "Q408")],
+    },
+    {
         "date": "1917-03-31",
         "kind": "treaty",
         "title": "Treaty of the Danish West Indies (US Virgin Islands)",
-        "wiki_title": "United States Virgin Islands",
+        "wiki_title": "Treaty of the Danish West Indies",
         "transfers": [({"isos": ["VIR"]}, "Q30")],
     },
 
@@ -1165,6 +1012,7 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
         "kind": "regime_change",
         "title": "October Revolution",
         "wiki_title": "October Revolution",
+        "scope": "imperial",
         "transfers": [({"from_polity": "Q34266"}, "Q15180")],
     },
     {
@@ -1175,7 +1023,7 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
         "transfers": [
             ({"isos": ["AUT"]}, "Q40"),
             ({"isos": ["HUN"]}, "Q28"),
-            ({"isos": ["CZE", "SVK"]}, "Q33946"),
+            ({"isos": ["CZE", "SVK"], "iso_names": {"UKR": {"Transcarpathia"}}}, "Q33946"),
             ({"isos": ["HRV", "SVN", "BIH", "SRB", "MNE", "MKD"]}, "Q36704"),
         ],
     },
@@ -1184,6 +1032,7 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
         "kind": "treaty",
         "title": "Armistice of 11 November 1918",
         "wiki_title": "Armistice of 11 November 1918",
+        "scope": "global",
         "transfers": [
             ({"from_polity": "Q43287"}, "Q41304"),
             ({"isos": ["LUX"]}, "Q32"),
@@ -1312,20 +1161,42 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
         "kind": "occupation",
         "title": "German Invasion of the Low Countries",
         "wiki_title": "Battle of the Netherlands",
-        "transfers": [({"isos": ["NLD", "BEL", "LUX"]}, "Q7318")],
+        "transfers": [
+            (
+                {
+                    "isos": ["BEL", "LUX"],
+                    "iso_names": {
+                        "NLD": {
+                            "Drenthe", "Flevoland", "Friesland", "Gelderland",
+                            "Groningen", "Limburg", "Noord-Brabant", "Noord-Holland",
+                            "Overijssel", "Utrecht", "Zeeland", "Zuid-Holland",
+                        }
+                    },
+                },
+                "Q7318",
+            )
+        ],
     },
     {
         "date": "1940-06-15",
         "kind": "occupation",
         "title": "Soviet Occupation of the Baltic States",
         "wiki_title": "Soviet occupation of the Baltic states (1940)",
-        "transfers": [({"isos": ["EST", "LVA", "LTU", "MDA"]}, "Q15180")],
+        "transfers": [({"isos": ["EST", "LVA", "LTU"]}, "Q15180")],
+    },
+    {
+        "date": "1940-06-28",
+        "kind": "occupation",
+        "title": "Soviet Occupation of Bessarabia and Northern Bukovina",
+        "wiki_title": "Soviet occupation of Bessarabia and Northern Bukovina",
+        "transfers": [({"isos": ["MDA"]}, "Q15180")],
     },
     {
         "date": "1940-06-22",
         "kind": "occupation",
         "title": "Armistice of 22 June 1940 (Occupied & Vichy France)",
         "wiki_title": "Armistice of 22 June 1940",
+        "scope": "imperial",
         "transfers": [
             ({"iso_names": {"FRA": FRANCE_WWII_OCCUPIED_DEPTS}}, "Q7318"),
             (
@@ -1424,9 +1295,16 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
     {
         "date": "1942-05-06",
         "kind": "occupation",
-        "title": "Japanese Occupation of the Philippines & Burma",
+        "title": "Fall of Corregidor (Japanese Occupation of the Philippines)",
         "wiki_title": "Japanese occupation of the Philippines",
-        "transfers": [({"isos": ["PHL", "MMR"]}, "Q188712")],
+        "transfers": [({"isos": ["PHL"]}, "Q188712")],
+    },
+    {
+        "date": "1942-05-20",
+        "kind": "occupation",
+        "title": "Japanese Conquest of Burma",
+        "wiki_title": "Japanese conquest of Burma",
+        "transfers": [({"isos": ["MMR"]}, "Q188712")],
     },
     {
         "date": "1942-11-05",
@@ -1508,6 +1386,7 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
         "kind": "liberation",
         "title": "Liberation of Paris",
         "wiki_title": "Liberation of Paris",
+        "scope": "imperial",
         "transfers": [
             ({"from_polity": "Q152582"}, "Q142"),
             ({"isos": ["FRA"]}, "Q142"),
@@ -1516,12 +1395,16 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
     {
         "date": "1944-09-03",
         "kind": "liberation",
-        "title": "Liberation of Monaco & Belgium",
+        "title": "Liberation of Brussels",
         "wiki_title": "Liberation of Belgium",
-        "transfers": [
-            ({"isos": ["MCO"]}, "Q235"),
-            ({"isos": ["BEL"]}, "Q31"),
-        ],
+        "transfers": [({"isos": ["BEL"]}, "Q31")],
+    },
+    {
+        "date": "1944-09-03",
+        "kind": "liberation",
+        "title": "Liberation of Monaco",
+        "wiki_title": "History of Monaco",
+        "transfers": [({"isos": ["MCO"]}, "Q235")],
     },
     {
         "date": "1944-09-10",
@@ -1557,7 +1440,18 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
         "title": "German Instrument of Surrender",
         "wiki_title": "German Instrument of Surrender",
         "transfers": [
-            ({"isos": ["NLD"]}, "Q55"),
+            (
+                {
+                    "iso_names": {
+                        "NLD": {
+                            "Drenthe", "Flevoland", "Friesland", "Gelderland",
+                            "Groningen", "Limburg", "Noord-Brabant", "Noord-Holland",
+                            "Overijssel", "Utrecht", "Zeeland", "Zuid-Holland",
+                        }
+                    }
+                },
+                "Q55",
+            ),
             ({"isos": ["DNK"]}, "Q35"),
             ({"isos": ["NOR"]}, "Q20"),
             ({"isos": ["AUT"]}, "Q40"),
@@ -1567,18 +1461,26 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
         ],
     },
     {
+        "date": "1945-06-29",
+        "kind": "treaty",
+        "title": "Soviet–Czechoslovak Treaty on Carpathian Ruthenia",
+        "wiki_title": "Carpathian Ruthenia",
+        "transfers": [({"iso_names": {"UKR": {"Transcarpathia"}}}, "Q15180")],
+    },
+    {
         "date": "1945-08-15",
         "kind": "treaty",
         "title": "Surrender of Japan",
         "wiki_title": "Surrender of Japan",
+        "scope": "imperial",
         "transfers": [
             ({"from_polity": "Q188712"}, "Q17"),
-            ({"isos": ["CHN"]}, "Q13426199"),
+            ({"iso_names": {"CHN": EAST_CHINA_JAPAN_1937_PROVINCES | MANCHURIA_CHN_PROVINCES}}, "Q13426199"),
             ({"isos": ["TWN"]}, "Q13426199"),
             ({"isos": ["HKG", "SGP", "MYS", "BRN", "MMR"]}, "Q8680"),
             ({"isos": ["IDN"]}, "Q55"),
             ({"isos": ["TLS"]}, "Q45"),
-            ({"isos": ["PHL"]}, "Q30"),
+            ({"isos": ["PHL", "FSM", "MHL", "MNP", "PLW"]}, "Q30"),
             ({"isos": ["PRK"]}, "Q423"),
             ({"isos": ["KOR"]}, "Q884"),
             ({"isos": ["VNM", "LAO", "KHM"]}, "Q142"),
@@ -1613,7 +1515,7 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
         "title": "Partition of India",
         "wiki_title": "Partition of India",
         "transfers": [
-            ({"isos": ["IND"]}, "Q668"),
+            ({"isos": ["IND", "BTN"]}, "Q668"),
             ({"isos": ["PAK", "BGD"]}, "Q843"),
         ],
     },
@@ -1622,7 +1524,11 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
         "kind": "independence",
         "title": "Israeli Declaration of Independence",
         "wiki_title": "Israeli Declaration of Independence",
-        "transfers": [({"isos": ["ISR"]}, "Q801")],
+        "transfers": [
+            ({"isos": ["ISR"]}, "Q801"),
+            ({"iso_names": {"PSX": {"Gaza Strip"}}}, "Q79"),
+            ({"iso_names": {"PSX": {"West Bank"}}}, "Q810"),
+        ],
     },
     {
         "date": "1949-10-01",
@@ -1630,7 +1536,7 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
         "title": "Proclamation of the People's Republic of China",
         "wiki_title": "Proclamation of the People's Republic of China",
         "transfers": [
-            ({"isos": ["CHN"]}, "Q148"),
+            ({"from_polity": "Q13426199"}, "Q148"),
             ({"isos": ["TWN"]}, "Q865"),
         ],
     },
@@ -1658,9 +1564,19 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
     {
         "date": "1960-01-01",
         "kind": "regime_change",
-        "title": "Modern United Kingdom & Wind of Change Decolonization",
+        "title": "Modern United Kingdom (Wind of Change)",
         "wiki_title": "Wind of Change (speech)",
+        "scope": "imperial",
         "transfers": [({"from_polity": "Q8680"}, "Q145")],
+    },
+    {
+        "date": "1960-01-01",
+        "kind": "independence",
+        "title": "Independence of Cameroon",
+        "wiki_title": "History of Cameroon",
+        "transfers": [
+            ({"iso_names": {"CMR": {"Adamaoua", "Centre", "Est", "Extrême-Nord", "Littoral", "Nord", "Ouest", "Sud"}}}, "Q1009"),
+        ],
     },
     {
         "date": "1960-06-20",
@@ -1855,6 +1771,7 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
         "kind": "dissolution",
         "title": "Dissolution of the Soviet Union",
         "wiki_title": "Dissolution of the Soviet Union",
+        "scope": "imperial",
         "transfers": [
             ({"from_polity": "Q15180"}, "Q159"),
             ({"isos": ["UKR"]}, "Q212"),
@@ -1863,6 +1780,10 @@ CURATED_VERIFIED_EVENTS: list[dict] = [
             ({"isos": ["EST"]}, "Q191"),
             ({"isos": ["LVA"]}, "Q211"),
             ({"isos": ["LTU"]}, "Q37"),
+            ({"isos": ["AZE"]}, "Q227"),
+            ({"isos": ["ARM"]}, "Q399"),
+            ({"isos": ["KAZ", "KAB"]}, "Q232"),
+            ({"isos": ["TKM"]}, "Q874"),
         ],
     },
     {
@@ -2265,6 +2186,78 @@ FACT_ASSERTIONS: list[tuple[str, str, str | None, str, str]] = [
     ("Baykonur", "1995-06-01", "Q232", "https://en.wikipedia.org/wiki/Baikonur", "Baykonur in independent Kazakhstan after Dec 1991"),
     ("Mariehamn", "1910-06-01", "Q34266", "https://en.wikipedia.org/wiki/%C3%85land", "Aland Islands in Russian Empire in 1910"),
     ("Mariehamn", "1930-06-01", "Q33", "https://en.wikipedia.org/wiki/%C3%85land", "Aland Islands in independent Finland in 1930"),
+    # --- Event Seam & Precision Suite (1789-1885 curated chain & 1886-2019 split/re-dated events!) ---
+    ("Bamako", "1789-06-01", "Q762084", "https://en.wikipedia.org/wiki/Bamana_Empire", "Bamako in Bamana Empire in 1789"),
+    ("Bamako", "1860-06-01", "Q762084", "https://en.wikipedia.org/wiki/Bamana_Empire", "Bamako in Bamana Empire before 1861 Battle of Segou"),
+    ("Bamako", "1862-06-01", "Q536476", "https://en.wikipedia.org/wiki/Toucouleur_Empire", "Bamako in Toucouleur Empire after 10 Mar 1861 Battle of Segou (NOT 1871 Germany!)"),
+    ("Bamako", "1875-06-01", "Q536476", "https://en.wikipedia.org/wiki/Toucouleur_Empire", "Bamako remains in Toucouleur Empire in 1875"),
+    ("Djenné", "1860-06-01", "Q762084", "https://en.wikipedia.org/wiki/Bamana_Empire", "Djenne in Bamana Empire before 1861 Battle of Segou"),
+    ("Djenné", "1862-06-01", "Q536476", "https://en.wikipedia.org/wiki/Toucouleur_Empire", "Djenne in Toucouleur Empire after 1861 Battle of Segou"),
+    ("Athens", "1825-06-01", "Q12560", "https://en.wikipedia.org/wiki/Greek_War_of_Independence", "Athens under Ottoman Empire before 1830 London Protocol"),
+    ("Athens", "1835-06-01", "Q41", "https://en.wikipedia.org/wiki/London_Protocol_(1830)", "Athens in independent Greece after 1830"),
+    ("Athens", "1886-06-01", "Q41", "https://en.wikipedia.org/wiki/Kingdom_of_Greece", "Athens remains in Greece across 1886 (zero dataset-seam reversal!)"),
+    ("Sofia", "1875-06-01", "Q12560", "https://en.wikipedia.org/wiki/Ottoman_Bulgaria", "Sofia in Ottoman Empire before 1878 Treaty of Berlin"),
+    ("Sofia", "1880-06-01", "Q219", "https://en.wikipedia.org/wiki/Treaty_of_Berlin_(1878)", "Sofia in Bulgaria after 1878 Treaty of Berlin"),
+    ("Sofia", "1886-06-01", "Q219", "https://en.wikipedia.org/wiki/Principality_of_Bulgaria", "Sofia remains in Bulgaria across 1886 (zero dataset-seam reversal!)"),
+    ("Bucharest", "1875-06-01", "Q12560", "https://en.wikipedia.org/wiki/Treaty_of_Berlin_(1878)", "Bucharest under Ottoman suzerainty before 1878 Treaty of Berlin"),
+    ("Bucharest", "1880-06-01", "Q218", "https://en.wikipedia.org/wiki/Treaty_of_Berlin_(1878)", "Bucharest in independent Romania after 1878"),
+    ("Bucharest", "1886-06-01", "Q218", "https://en.wikipedia.org/wiki/Kingdom_of_Romania", "Bucharest remains in Romania across 1886"),
+    ("Belgrade", "1875-06-01", "Q12560", "https://en.wikipedia.org/wiki/Treaty_of_Berlin_(1878)", "Belgrade under Ottoman suzerainty before 1878 Treaty of Berlin"),
+    ("Belgrade", "1880-06-01", "Q403", "https://en.wikipedia.org/wiki/Treaty_of_Berlin_(1878)", "Belgrade in independent Serbia after 1878"),
+    ("Belgrade", "1886-06-01", "Q403", "https://en.wikipedia.org/wiki/Kingdom_of_Serbia", "Belgrade remains in Serbia across 1886"),
+    ("Stockholm", "1886-06-01", "Q62589", "https://en.wikipedia.org/wiki/Union_between_Sweden_and_Norway", "Stockholm in Sweden-Norway across 1886 (zero 1886 seam jump!)"),
+    ("Oslo", "1886-06-01", "Q62589", "https://en.wikipedia.org/wiki/Union_between_Sweden_and_Norway", "Oslo in Sweden-Norway across 1886"),
+    ("Oslo", "1906-06-01", "Q20", "https://en.wikipedia.org/wiki/Dissolution_of_the_union_between_Norway_and_Sweden", "Oslo in independent Norway after 1905"),
+    ("Venice", "1790-06-01", "Q4948", "https://en.wikipedia.org/wiki/Republic_of_Venice", "Venice in Republic of Venice in 1790"),
+    ("Venice", "1800-06-01", "Q153136", "https://en.wikipedia.org/wiki/Treaty_of_Campo_Formio", "Venice in Habsburg Monarchy after 1797 Treaty of Campo Formio"),
+    ("Venice", "1860-06-01", "Q131964", "https://en.wikipedia.org/wiki/Kingdom_of_Lombardy%E2%80%93Venetia", "Venice in Austrian Empire in 1860"),
+    ("Venice", "1868-06-01", "Q172579", "https://en.wikipedia.org/wiki/Treaty_of_Vienna_(1866)", "Venice in Kingdom of Italy after 1866 Treaty of Vienna"),
+    ("Milan", "1855-06-01", "Q131964", "https://en.wikipedia.org/wiki/Kingdom_of_Lombardy%E2%80%93Venetia", "Milan in Austrian Empire before 1859 Treaty of Zurich"),
+    ("Milan", "1860-06-01", "Q165154", "https://en.wikipedia.org/wiki/Treaty_of_Z%C3%BCrich", "Milan in Kingdom of Sardinia after 1859 Treaty of Zurich"),
+    ("Rome", "1865-06-01", "Q170174", "https://en.wikipedia.org/wiki/Papal_States", "Rome still in Papal States before 1870 Capture of Rome"),
+    ("Rome", "1875-06-01", "Q172579", "https://en.wikipedia.org/wiki/Capture_of_Rome", "Rome in Kingdom of Italy after 1870 Capture of Rome"),
+    ("Bogota", "1815-06-01", "Q29", "https://en.wikipedia.org/wiki/Viceroyalty_of_New_Granada", "Bogota under Spain before 1819 Battle of Boyaca"),
+    ("Bogota", "1825-06-01", "Q739", "https://en.wikipedia.org/wiki/Battle_of_Boyac%C3%A1", "Bogota in Colombia after 1819"),
+    ("Caracas", "1815-06-01", "Q717", "https://en.wikipedia.org/wiki/Venezuelan_Declaration_of_Independence", "Caracas in independent Venezuela after 1811"),
+    ("Lima", "1815-06-01", "Q29", "https://en.wikipedia.org/wiki/Viceroyalty_of_Peru", "Lima under Spain before 1821"),
+    ("Lima", "1825-06-01", "Q419", "https://en.wikipedia.org/wiki/Peruvian_War_of_Independence", "Lima in independent Peru after 1821"),
+    ("Santiago", "1815-06-01", "Q29", "https://en.wikipedia.org/wiki/Captaincy_General_of_Chile", "Santiago under Spain before 1818"),
+    ("Santiago", "1825-06-01", "Q298", "https://en.wikipedia.org/wiki/Chilean_Declaration_of_Independence", "Santiago in independent Chile after 1818"),
+    ("Quito", "1825-06-01", "Q736", "https://en.wikipedia.org/wiki/Battle_of_Pichincha", "Quito in Ecuador after 1822"),
+    ("Asunción", "1815-06-01", "Q733", "https://en.wikipedia.org/wiki/Independence_of_Paraguay", "Asuncion in independent Paraguay after 1811"),
+    ("Montevideo", "1835-06-01", "Q77", "https://en.wikipedia.org/wiki/Treaty_of_Montevideo_(1828)", "Montevideo in independent Uruguay after 1828"),
+    ("Santo Domingo", "1850-06-01", "Q786", "https://en.wikipedia.org/wiki/Dominican_War_of_Independence", "Santo Domingo in Dominican Republic after 1844"),
+    ("Port-au-Prince", "1810-06-01", "Q790", "https://en.wikipedia.org/wiki/Haitian_Declaration_of_Independence", "Port-au-Prince in independent Haiti after 1804"),
+    ("Hanoi", "1850-06-01", "Q6500483", "https://en.wikipedia.org/wiki/Nguy%E1%BB%85n_dynasty", "Hanoi in Nguyen Dynasty in 1850"),
+    ("Hanoi", "1886-06-01", "Q881", "https://en.wikipedia.org/wiki/Treaty_of_Hu%E1%BA%BF_(1884)", "Hanoi in Vietnam across 1886 (zero dataset-seam reversal!)"),
+    ("Melbourne", "1895-06-01", "Q8680", "https://en.wikipedia.org/wiki/Federation_of_Australia", "Melbourne in British Empire before 1901 Federation"),
+    ("Melbourne", "1905-06-01", "Q408", "https://en.wikipedia.org/wiki/Federation_of_Australia", "Melbourne in Australia after 1901 Federation"),
+    ("Auckland", "1900-06-01", "Q8680", "https://en.wikipedia.org/wiki/Dominion_of_New_Zealand", "Auckland in British Empire before 1907 Dominion"),
+    ("Auckland", "1910-06-01", "Q664", "https://en.wikipedia.org/wiki/Dominion_of_New_Zealand", "Auckland in New Zealand after 1907"),
+    ("Honolulu", "1895-06-01", "Q156418", "https://en.wikipedia.org/wiki/Newlands_Resolution", "Honolulu in Hawaii before 1898 Newlands Resolution"),
+    ("Honolulu", "1900-06-01", "Q30", "https://en.wikipedia.org/wiki/Newlands_Resolution", "Honolulu in United States after 1898"),
+    ("Lemosos", "1875-06-01", "Q12560", "https://en.wikipedia.org/wiki/Cyprus_Convention", "Cyprus in Ottoman Empire before 1878 Cyprus Convention"),
+    ("Lemosos", "1880-06-01", "Q8680", "https://en.wikipedia.org/wiki/Cyprus_Convention", "Cyprus in British Empire after 1878 Cyprus Convention"),
+    ("Lemosos", "1914-06-01", "Q8680", "https://en.wikipedia.org/wiki/British_Cyprus", "Cyprus continuously British in 1914 (no 1913 Ottoman blip!)"),
+    ("Beijing", "1912-03-01", "Q13426199", "https://en.wikipedia.org/wiki/Xinhai_Revolution", "Beijing in Republic of China after 12 Feb 1912 (decoupled from Neukamerun!)"),
+    ("Tirana", "1912-12-15", "Q222", "https://en.wikipedia.org/wiki/Albanian_Declaration_of_Independence", "Tirana in Albania after 28 Nov 1912 (decoupled from Tibet!)"),
+    ("Lhasa", "1913-01-15", "Q13426199", "https://en.wikipedia.org/wiki/Tibet_(1912%E2%80%931951)", "Lhasa still Republic of China before 13 Feb 1913 Tibetan proclamation"),
+    ("Lhasa", "1913-03-01", "Q17252", "https://en.wikipedia.org/wiki/Tibet_(1912%E2%80%931951)", "Lhasa in Tibet after 13 Feb 1913"),
+    ("Lhasa", "1946-06-01", "Q17252", "https://en.wikipedia.org/wiki/Tibet_(1912%E2%80%931951)", "Lhasa remains independent Tibet after WWII (NOT swept into Surrender of Japan!)"),
+    ("Ljubljana", "1918-11-15", "Q36704", "https://en.wikipedia.org/wiki/Dissolution_of_Austria-Hungary", "Ljubljana stays Yugoslavia in Nov 1918 (no 1918-11-03 Austria reversal!)"),
+    ("Zagreb", "1918-11-15", "Q36704", "https://en.wikipedia.org/wiki/Dissolution_of_Austria-Hungary", "Zagreb stays Yugoslavia in Nov 1918 (no 1918-11-03 Hungary reversal!)"),
+    ("Uzhgorod", "1950-06-01", "Q15180", "https://en.wikipedia.org/wiki/Carpathian_Ruthenia", "Transcarpathia in USSR after 29 Jun 1945 treaty (NOT Czechoslovakia until 1991!)"),
+    ("Vientiane", "1954-01-01", "Q819", "https://en.wikipedia.org/wiki/Kingdom_of_Laos", "Vientiane in independent Laos after 22 Oct 1953 (decoupled from Vietnam!)"),
+    ("Hanoi", "1954-06-01", "Q142", "https://en.wikipedia.org/wiki/1954_Geneva_Conference", "Hanoi still French Indochina before 21 Jul 1954 Geneva Accords"),
+    ("Hanoi", "1954-08-01", "Q881", "https://en.wikipedia.org/wiki/1954_Geneva_Conference", "Hanoi in Vietnam after 21 Jul 1954 Geneva Accords"),
+    ("Omdurman", "1956-02-01", "Q1049", "https://en.wikipedia.org/wiki/History_of_Sudan", "Sudan independent on 1 Jan 1956"),
+    ("Tunis", "1956-02-01", "Q142", "https://en.wikipedia.org/wiki/French_protectorate_of_Tunisia", "Tunis still French protectorate before 20 Mar 1956 (decoupled from Sudan!)"),
+    ("Tunis", "1956-04-01", "Q948", "https://en.wikipedia.org/wiki/French_protectorate_of_Tunisia", "Tunis in independent Tunisia after 20 Mar 1956"),
+    ("Tbilisi", "1991-05-01", "Q4962", "https://en.wikipedia.org/wiki/Act_of_Restoration_of_State_Independence_of_Georgia", "Tbilisi in independent Georgia after 9 Apr 1991 (decoupled from Baltics!)"),
+    ("Dushanbe", "1991-09-07", "Q15180", "https://en.wikipedia.org/wiki/Tajikistan", "Dushanbe still USSR on 7 Sep 1991 (decoupled from Baltics!)"),
+    ("Dushanbe", "1991-09-15", "Q863", "https://en.wikipedia.org/wiki/Tajikistan", "Dushanbe in independent Tajikistan after 9 Sep 1991"),
+    ("Ljubljana", "1991-07-15", "Q215", "https://en.wikipedia.org/wiki/Ten-Day_War", "Ljubljana in independent Slovenia after 25 Jun 1991"),
+    ("Zagreb", "1991-07-15", "Q224", "https://en.wikipedia.org/wiki/Croatian_War_of_Independence", "Zagreb in independent Croatia after 25 Jun 1991"),
 ]
 
 
@@ -2274,10 +2267,15 @@ FACT_ASSERTIONS: list[tuple[str, str, str | None, str, str]] = [
 # date -> (title, kind, wiki_title)
 # ---------------------------------------------------------------------------
 CSHAPES_HISTORICAL_EVENT_CATALOG: dict[str, tuple[str, str, str]] = {
-    "1886-01-01": ("Post-Berlin Conference Imperial Partition (1886)", "colonization", "Scramble for Africa"),
     "1888-09-17": ("British Protectorate of Brunei", "treaty", "Protectorate Agreement of 1888"),
     "1888-10-15": ("Charter of the Imperial British East Africa Company", "colonization", "Imperial British East Africa Company"),
     "1888-12-01": ("Anglo-German Togoland Border Agreement", "treaty", "Togoland"),
+    "1890-08-20": ("Anglo-Portuguese Treaty of 1890", "treaty", "Anglo-Portuguese Treaty of 1890"),
+    "1897-07-09": ("Franco-German Convention of 1897 (Togoland)", "treaty", "Togoland"),
+    "1899-01-01": ("Establishment of the Northern Nigeria Protectorate", "colonization", "Northern Nigeria Protectorate"),
+    "1920-12-24": ("Franco-British Boundary Agreement (1920)", "treaty", "Paulet–Newcombe Agreement"),
+    "1923-09-29": ("Entry into Force of the Mandate for Palestine", "treaty", "Mandate for Palestine"),
+    "1950-10-02": ("Battle of Chamdo (Incorporation of Tibet)", "annexation", "Battle of Chamdo"),
     "1888-12-31": ("British Protectorate over Afghanistan (Treaty of Gandamak)", "treaty", "Treaty of Gandamak"),
     "1889-01-01": ("Rudd Concession & Establishment of Rhodesia", "colonization", "British South Africa Company"),
     "1889-01-10": ("French Protectorate of Ivory Coast", "colonization", "French Ivory Coast"),
