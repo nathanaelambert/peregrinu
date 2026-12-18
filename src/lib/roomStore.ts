@@ -82,13 +82,21 @@ function syncToTmpDisk(map: Map<string, RoomState>) {
   }
 }
 
-async function kvGetRoom(code: string): Promise<RoomState | null> {
-  const url = process.env.KV_REST_API_URL;
-  const token = process.env.KV_REST_API_TOKEN;
+function getKvRestConfig(): { url: string; token: string } | null {
+  const url =
+    process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+  const token =
+    process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
   if (!url || !token) return null;
+  return { url, token };
+}
+
+async function kvGetRoom(code: string): Promise<RoomState | null> {
+  const kv = getKvRestConfig();
+  if (!kv) return null;
   try {
-    const res = await fetch(`${url}/get/peregrinu:room:${code}`, {
-      headers: { Authorization: `Bearer ${token}` },
+    const res = await fetch(`${kv.url}/get/peregrinu:room:${code}`, {
+      headers: { Authorization: `Bearer ${kv.token}` },
       cache: "no-store",
     });
     if (!res.ok) return null;
@@ -100,13 +108,12 @@ async function kvGetRoom(code: string): Promise<RoomState | null> {
 }
 
 async function kvSetRoom(room: RoomState): Promise<void> {
-  const url = process.env.KV_REST_API_URL;
-  const token = process.env.KV_REST_API_TOKEN;
-  if (!url || !token) return;
+  const kv = getKvRestConfig();
+  if (!kv) return;
   try {
-    await fetch(`${url}/set/peregrinu:room:${room.code}?EX=21600`, {
+    await fetch(`${kv.url}/set/peregrinu:room:${room.code}?EX=21600`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${kv.token}` },
       body: JSON.stringify(room),
     });
   } catch {

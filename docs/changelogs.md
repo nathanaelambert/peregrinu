@@ -1,9 +1,19 @@
 ## Future Updates
-1. The client polls the room every 2s or so. This should be changed where the client establishes a websocket with the room instead.
-2. Pressing "Begin Solo Expedition" takes a surprisingly long time. 
+1. 
 3. ![clip land](image-11.png). The replay "optimal" cheats and clips through land while sailing. 
 
-## 2026 Dec 16 - Deployment
+## 2026 - Deployment
+
+## 2026 - Level Generation
+1. The level generation is boring and repetitive. 
+
+## 2026 Dec 18 TODO - Multiplayer
+1. Assign a random nickname to players when they join a room. I don't want all players to be called "Marco Polo". Let players choose their nickname.
+2. The client polls the room every 2s or so. This should be changed where the client establishes a websocket with the room instead.
+3. The app is very slow for clients tat are not the host. The app should be local first. All the info about the map geometry, polities, and events can be downloaded in the background from the moment players request the homepage with the lobby for both hosts and guests. The server only needs to push events like "round start {start_date}, {start_city}, {destination_city}", "round_end", "player_joined" to players in a room.
+4. Pressing "Begin Solo Expedition" takes a surprisingly long time. Check what is slowing things down. If it's recovering all the geogspatial data from the db and compiling it into usable elements this can be optimized as follows: we know exactly what player are gonna need (the whole map and all events). This can be precompiled + compressed as a resource that is sent in a non-blocking way to clients. This resource rarely expires (unless I update the map in a later change), so it can be cached by clients locally and it should be kept so that it doesn't need to be refetched every day. 
+
+--------------------------------------------------------------------------------------
 --------------------------------------------------------------------------------------
 ## 2026 Dec 17 09:20 - Event Seam
 1. Make sure that historical events are precise. On 18 Jan 1871 the event is labeled "Unification of Germany". But the Bamana Empire is affected by this event (ends the empire). In fact the empire falls to the Toucouleur at the battle of Segou in 1861 (10 years prior). 
@@ -12,7 +22,6 @@
 4. Decouple & Re-Date Simultaneous `1886–2019` CShapes Events. Ban blind same-day merging of bootstrapped transfers into curated events (`build_world_db.py`). Allow multiple independent events on the same JDN (so popups/HUD show only events touching that polity/city). Split every multi-theater CShapes date into separate named events (e.g. `1912-03-30` Republic of China vs Neukamerun; `1913-01-01` Albania vs Tibet; `1960-01-01` Cameroon vs UK). Override lumped/approximate CShapes dates with exact Wikipedia dates (e.g. Tunisia `1956-03-20`, Georgia `1991-04-09`, Tajikistan `1991-09-09`).
 5. Eliminate Synthetic Catch-All Alignment Buckets (`2019–2025`). Remove `2019-12-31 Modern Sovereign Border Alignment` and any other residual sliver catch-alls. Resolve polygon/coastal boundary slivers directly at region-mapping time or through their true historical dates.
 6. Hard Build-Time Event Coherence Gate (Gate 6) & Expanded Assertions. Fail the DB build if (a) any snapshot-diff or synthetic alignment bucket exists. (b) any event lacks a verified Wikipedia link/title or mixes unrelated geographic theaters/polities without an explicit global/imperial scope tag. or (c) any spurious dataset-seam back-and-forth ownership reversal occurs. Expand `FACT_ASSERTIONS` across `1789–1885` (including Bamana → Toucouleur on `1861-03-10`, Greek/Latin American independence, and 1886 continuity checks).
---------------------------------------------------------------------------------------
 ## 2026 Dec 16 15:40 - Cities
 1. Replace the 3D cities with a flat black dot. Show the appropriate 3D player shape when the player is in the city (Retiring changelogs#Exploration.3).
 2. When clicking a city in a popup (changelogs#Event_Interface.4) the city should be made visible on the map (and clickable), while not becoming selected and not changing the popup. The name must be shown as well. 
