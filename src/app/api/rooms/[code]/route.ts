@@ -1,60 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  broadcastModeChanged,
+  broadcastPlayerEvent,
+  broadcastPlayerLocked,
+  broadcastRoomSnapshot,
+} from "@/lib/roomRealtime";
+import {
   advanceToNextRoundOrFinish,
   checkAndAdvanceRoundTimer,
   getModeDurationSec,
   loadRoom,
+  recordPlayerSubmission,
+  renamePlayerInRoom,
   sanitizeRoomForViewer,
   saveRoom,
   startMatchOnRoom,
 } from "@/lib/roomStore";
-import { CompactPathPoint, GameMode, PlayerRoundSubmission } from "@/lib/types";
-
-/**
- * Keeps full path fidelity up to `maxPoints` without ever truncating the end of a journey.
- * If a path exceeds `maxPoints`, preserves every milestone (start, end, cities, events,
- * tick/medium/kingdom transitions) and uniformly thins only intermediate cruising samples.
- */
-function compactSubmissionPath(
-  raw: CompactPathPoint[],
-  maxPoints = 2400
-): CompactPathPoint[] {
-  if (raw.length <= maxPoints) return raw;
-  const mustKeep = new Set<number>([0, raw.length - 1]);
-  for (let i = 1; i < raw.length - 1; i++) {
-    const p = raw[i];
-    const prev = raw[i - 1];
-    if (
-      p.cityId !== undefined ||
-      p.event ||
-      p.jdn !== prev.jdn ||
-      p.medium !== prev.medium ||
-      p.pawnState !== prev.pawnState ||
-      p.polityId !== prev.polityId
-    ) {
-      mustKeep.add(i);
-      mustKeep.add(i - 1);
-    }
-  }
-  const budget = Math.max(0, maxPoints - mustKeep.size);
-  const optionalIndices: number[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    if (!mustKeep.has(i)) optionalIndices.push(i);
-  }
-  const chosen = new Set<number>(mustKeep);
-  if (budget > 0 && optionalIndices.length > 0) {
-    const step = optionalIndices.length / budget;
-    for (let k = 0; k < budget; k++) {
-      const idx = optionalIndices[Math.min(optionalIndices.length - 1, Math.floor(k * step))];
-      chosen.add(idx);
-    }
-  }
-  const out: CompactPathPoint[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    if (chosen.has(i)) out.push(raw[i]);
-  }
-  return out;
-}
+import { GameMode, PlayerRoundSubmission } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const preferredRegion = "iad1";
@@ -66,6 +28,12 @@ export async function GET(
 ) {
   const { code } = await context.params;
   const viewerId = req.nextUrl.searchParams.get("playerId") || undefined;
+  const warmOnly = req.nextUrl.searchParams.get("warm") === "1";
+
+  if (warmOnly) {
+    // Ensure roomRealtime hub bridge is registered without throwing if room isn't in this VM
+    void broadcastRoomSnapshot;
+  }
 
   const room = await loadRoom(code);
   if (!room) {
@@ -79,7 +47,10 @@ export async function GET(
     }
   }
 
-  await checkAndAdvanceRoundTimer(room);
+  const ended = await checkAndAdvanceRoundTimer(room);
+  if (ended) {
+    broadcastRoomSnapshot(room, "round_end");
+  }
 
   return NextResponse.json({
     room: sanitizeRoomForViewer(room, viewerId),
@@ -111,7 +82,24 @@ export async function POST(
     }
     player.lastSeenAt = Date.now();
 
-    if (action === "set_mode") {
+    if (action === "rename") {
+      const res = await renamePlayerInRoom({
+        code,
+        playerId,
+        playerName: String(body.playerName || ""),
+      });
+      if (res.error || !res.room || !res.player) {
+        return NextResponse.json(
+          { error: res.error || "Unable to rename player" },
+          { status: 400 }
+        );
+      }
+      broadcastPlayerEvent(res.room, "player_updated", res.player);
+      return NextResponse.json({
+        room: sanitizeRoomForViewer(res.room, playerId),
+        serverNow: Date.now(),
+      });
+    } else if (action === "set_mode") {
       if (!player.isHost || room.status !== "lobby") {
         return NextResponse.json({ error: "Not allowed" }, { status: 403 });
       }
@@ -119,6 +107,7 @@ export async function POST(
         room.mode = body.mode as GameMode;
         room.roundDurationSec = getModeDurationSec(room.mode);
         await saveRoom(room);
+        broadcastModeChanged(room);
       }
     } else if (action === "start") {
       if (!player.isHost) {
@@ -131,65 +120,38 @@ export async function POST(
         ? (body.mode as GameMode)
         : room.mode;
       await startMatchOnRoom(room, mode);
+      broadcastRoomSnapshot(room, "round_start");
     } else if (action === "submit") {
-      await checkAndAdvanceRoundTimer(room);
-      if (room.status === "playing") {
-        const roundNum = room.currentRound;
-        if (!room.submissions[roundNum]) {
-          room.submissions[roundNum] = {};
+      const expired = await checkAndAdvanceRoundTimer(room);
+      if (expired) {
+        broadcastRoomSnapshot(room, "round_end");
+      } else if (room.status === "playing") {
+        const res = await recordPlayerSubmission(
+          room,
+          player,
+          (body.submission as Partial<PlayerRoundSubmission>) || {},
+          Boolean(body.forceReplace)
+        );
+        if (res.advancedToReveal) {
+          broadcastRoomSnapshot(room, "round_end");
+        } else if (res.savedSubmission && res.savedSubmission.lockedIn) {
+          broadcastPlayerLocked(room, res.savedSubmission);
         }
-        const prevSub = room.submissions[roundNum][playerId];
-        const incoming = body.submission as Partial<PlayerRoundSubmission>;
-
-        const newSub: PlayerRoundSubmission = {
-          playerId,
-          playerName: player.name,
-          playerColor: player.color,
-          reachedDestination: Boolean(incoming.reachedDestination),
-          lockedIn: Boolean(incoming.lockedIn),
-          submittedAt: Date.now(),
-          yearsElapsed: Number(incoming.yearsElapsed || 0),
-          daysElapsed: Math.round(Number(incoming.daysElapsed || 0)),
-          landKm: Math.round(Number(incoming.landKm || 0)),
-          seaKm: Math.round(Number(incoming.seaKm || 0)),
-          totalPoints: Math.round(Number(incoming.totalPoints || 0)),
-          path: Array.isArray(incoming.path)
-            ? compactSubmissionPath(incoming.path, 2400)
-            : [],
-          summarySteps: Array.isArray(incoming.summarySteps)
-            ? incoming.summarySteps.slice(0, 80)
-            : [],
-          chronicle: Array.isArray(incoming.chronicle)
-            ? incoming.chronicle.slice(0, 120)
-            : [],
-        };
-
-        // In Efficient mode, if player already had a BETTER reached-destination path and isn't explicitly overwriting with a lower score on timeout, keep their best reached run!
-        if (
-          room.mode === "efficient" &&
-          prevSub &&
-          prevSub.reachedDestination &&
-          (!newSub.reachedDestination ||
-            (!body.forceReplace && newSub.totalPoints > prevSub.totalPoints))
-        ) {
-          prevSub.lockedIn = prevSub.lockedIn || newSub.lockedIn;
-          room.submissions[roundNum][playerId] = prevSub;
-        } else {
-          room.submissions[roundNum][playerId] = newSub;
-        }
-
-        await saveRoom(room);
-        await checkAndAdvanceRoundTimer(room);
       }
     } else if (action === "next_round") {
       if (room.status === "reveal") {
         player.readyForNext = true;
-        // Host can advance immediately, or if all players clicked ready
         const allReady = room.players.every((p) => p.readyForNext);
         if (player.isHost || allReady) {
           await advanceToNextRoundOrFinish(room);
+          if ((room.status as string) === "playing") {
+            broadcastRoomSnapshot(room, "round_start");
+          } else {
+            broadcastRoomSnapshot(room, "round_end");
+          }
         } else {
           await saveRoom(room);
+          broadcastPlayerEvent(room, "player_updated", player);
         }
       }
     } else if (action === "rematch") {
@@ -198,6 +160,7 @@ export async function POST(
           ? (body.mode as GameMode)
           : room.mode;
         await startMatchOnRoom(room, mode);
+        broadcastRoomSnapshot(room, "rematch");
       }
     }
 

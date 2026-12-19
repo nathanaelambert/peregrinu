@@ -16,8 +16,10 @@ Usage:
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import sqlite3
+import subprocess
 from collections import defaultdict
 from pathlib import Path
 
@@ -372,12 +374,37 @@ def compile_bundles() -> None:
 
     total_raw = len(topo_bytes) + len(tl_bytes) + len(meta_bytes)
     total_gz = topo_gz + tl_gz + meta_gz
+
+    h = hashlib.sha256()
+    h.update(topo_bytes)
+    h.update(tl_bytes)
+    h.update(meta_bytes)
+    manifest = {
+        "version": h.hexdigest()[:12],
+        "schemaVersion": 2,
+        "totalRawBytes": total_raw,
+        "totalGzipBytes": total_gz,
+        "files": {
+            "topology": "world-topology.json",
+            "timeline": "world-timeline.json",
+            "meta": "world-meta.json",
+        },
+    }
+    manifest_path = OUT_DIR / "world-manifest.json"
+    manifest_path.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
+    print(f"   Wrote {manifest_path.name}: version={manifest['version']}", flush=True)
+
     print(
         f"TOTAL COMPILED PAYLOAD: {total_raw/1024/1024:.2f} MB raw ({total_gz/1024/1024:.2f} MB gzipped) "
         f"[down from ~25.5 MB legacy!]",
         flush=True,
     )
     conn.close()
+
+    precompile_script = ROOT / "scripts" / "precompile_world_mesh.mjs"
+    if precompile_script.exists():
+        print("4. Precompiling binary GPU mesh (world-mesh.bin)...", flush=True)
+        subprocess.run(["node", str(precompile_script)], cwd=str(ROOT), check=True)
 
 
 if __name__ == "__main__":

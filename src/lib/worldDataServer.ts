@@ -15,6 +15,32 @@ declare global {
   var __peregrinuWorldV2: WorldModel | undefined;
   // eslint-disable-next-line no-var
   var __peregrinuDataSigV2: string | undefined;
+  // eslint-disable-next-line no-var
+  var __peregrinuWorldVersion: string | undefined;
+}
+
+export function getWorldVersion(): string {
+  if (globalThis.__peregrinuWorldVersion) {
+    return globalThis.__peregrinuWorldVersion;
+  }
+  try {
+    const manifestPath = path.join(
+      process.cwd(),
+      "public",
+      "data",
+      "world-manifest.json"
+    );
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+      version?: string;
+    };
+    if (parsed.version) {
+      globalThis.__peregrinuWorldVersion = parsed.version;
+      return parsed.version;
+    }
+  } catch {
+    // Ignore missing manifest fallback
+  }
+  return "v2";
 }
 
 export function getServerSolver(): {

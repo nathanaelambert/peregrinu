@@ -129,6 +129,7 @@ export class WorldModel {
   private readonly checkpoints: { eventIdx: number; jdn: number; owners: Int16Array }[];
   private readonly spatialBuckets: number[][];
   private readonly eventTouchedPolities: Set<number>[];
+  private readonly touchedPolitiesByJdn: Map<number, Set<number>>;
   private readonly ownerCache = new Map<number, Int16Array>();
 
   constructor(
@@ -244,17 +245,29 @@ export class WorldModel {
 
     this.checkpoints = [];
     this.eventTouchedPolities = new Array(this.events.length);
+    this.touchedPolitiesByJdn = new Map();
     const cur = new Int16Array(this.baselineOwners);
     for (let i = 0; i < this.events.length; i++) {
       const ev = this.events[i];
       const touched = new Set<number>();
+      let jdnTouched = this.touchedPolitiesByJdn.get(ev.jdn);
+      if (!jdnTouched) {
+        jdnTouched = new Set<number>();
+        this.touchedPolitiesByJdn.set(ev.jdn, jdnTouched);
+      }
       const tr = ev.transfers;
       for (let t = 0; t + 1 < tr.length; t += 2) {
         const rid = tr[t];
         const newPid = tr[t + 1];
         const oldPid = cur[rid];
-        if (oldPid >= 0) touched.add(oldPid);
-        if (newPid >= 0) touched.add(newPid);
+        if (oldPid >= 0) {
+          touched.add(oldPid);
+          jdnTouched.add(oldPid);
+        }
+        if (newPid >= 0) {
+          touched.add(newPid);
+          jdnTouched.add(newPid);
+        }
         cur[rid] = newPid;
       }
       this.eventTouchedPolities[i] = touched;
@@ -266,6 +279,10 @@ export class WorldModel {
         });
       }
     }
+  }
+
+  public getTouchedPolitiesAtJdn(jdn: number): Set<number> | undefined {
+    return this.touchedPolitiesByJdn.get(jdn);
   }
 
   /** Fast O(1) spatial grid point-in-region lookup; returns regionId or -1 if water */

@@ -20,6 +20,64 @@ interface AdjEdge {
   canalId: number | null;
 }
 
+class SeaMinHeap {
+  private keys: number[] = [];
+  private vals: number[] = [];
+
+  get size(): number {
+    return this.keys.length;
+  }
+
+  push(nodeId: number, cost: number) {
+    const idx = this.keys.length;
+    this.keys.push(nodeId);
+    this.vals.push(cost);
+    let i = idx;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (this.vals[i] >= this.vals[p]) break;
+      const tk = this.keys[i];
+      const tv = this.vals[i];
+      this.keys[i] = this.keys[p];
+      this.vals[i] = this.vals[p];
+      this.keys[p] = tk;
+      this.vals[p] = tv;
+      i = p;
+    }
+  }
+
+  pop(): { nodeId: number; cost: number } | undefined {
+    const n = this.keys.length;
+    if (n === 0) return undefined;
+    const topKey = this.keys[0];
+    const topVal = this.vals[0];
+    const lastKey = this.keys.pop()!;
+    const lastVal = this.vals.pop()!;
+    if (n > 1) {
+      this.keys[0] = lastKey;
+      this.vals[0] = lastVal;
+      let i = 0;
+      const len = n - 1;
+      while (true) {
+        const l = i * 2 + 1;
+        const r = l + 1;
+        let smallest = i;
+        if (l < len && this.vals[l] < this.vals[smallest]) smallest = l;
+        if (r < len && this.vals[r] < this.vals[smallest]) smallest = r;
+        if (smallest === i) break;
+        const tk = this.keys[i];
+        const tv = this.vals[i];
+        this.keys[i] = this.keys[smallest];
+        this.vals[i] = this.vals[smallest];
+        this.keys[smallest] = tk;
+        this.vals[smallest] = tv;
+        i = smallest;
+      }
+    }
+    return { nodeId: topKey, cost: topVal };
+  }
+}
+
 function isWaterSegmentClear(
   lat1: number,
   lng1: number,
@@ -95,25 +153,42 @@ function smoothSeaCoords(
   return pts;
 }
 
+interface PortTree {
+  distKm: Float64Array;
+  distPts: Float64Array;
+  routingDist: Float64Array;
+  parent: Int32Array;
+}
+
 export class MaritimeRouter {
   private nav: SeaNavDataset;
   private world: WorldModel;
   private adjByMode: Map<GameMode, AdjEdge[][]> = new Map();
-  private portTreeCache: Map<
-    string,
-    {
-      distKm: Float64Array;
-      distPts: Float64Array;
-      routingDist: Float64Array;
-      parent: Int32Array;
-    }
-  > = new Map();
-  private harborWaterCache: Map<number, [number, number]> = new Map();
-  private directWaterClearCache: Map<string, boolean> = new Map();
+  private portTreeCache: Map<number, PortTree> = new Map();
+  private harborWaterCache: ([number, number] | undefined)[];
+  private directWaterClearCache: Map<number, boolean> = new Map();
+  private portLinksByCityId: ([number, number][] | undefined)[];
+  private portHarborsByCityId: ([number, number] | undefined)[];
+  private toLinkPtsCache: Map<number, [number, number, number][]> = new Map();
 
   constructor(world: WorldModel) {
     this.world = world;
     this.nav = world.seaNav;
+    const nCities = world.cities.length;
+    this.harborWaterCache = new Array(nCities);
+    this.portLinksByCityId = new Array(nCities);
+    this.portHarborsByCityId = new Array(nCities);
+
+    for (const [k, links] of Object.entries(this.nav.portLinks)) {
+      const cid = Number(k);
+      if (cid >= 0 && cid < nCities) this.portLinksByCityId[cid] = links;
+    }
+    if (this.nav.portHarbors) {
+      for (const [k, pt] of Object.entries(this.nav.portHarbors)) {
+        const cid = Number(k);
+        if (cid >= 0 && cid < nCities) this.portHarborsByCityId[cid] = pt;
+      }
+    }
   }
 
   private getClearancePenalty(snA: number, snB: number): number {
@@ -123,7 +198,7 @@ export class MaritimeRouter {
     return 1.0 + 0.34 * Math.exp(-minCl / 115.0);
   }
 
-  private getCanalBitmask(jdn: number): number {
+  public getCanalBitmask(jdn: number): number {
     let mask = 0;
     for (let i = 0; i < this.world.canals.length; i++) {
       if (jdn >= this.world.canals[i].openJdn) {
@@ -131,6 +206,10 @@ export class MaritimeRouter {
       }
     }
     return mask;
+  }
+
+  private getModeIndex(mode: GameMode): number {
+    return mode === "adventurer" ? 2 : mode === "quick" ? 1 : 0;
   }
 
   private getAdjacency(mode: GameMode): AdjEdge[][] {
@@ -169,13 +248,39 @@ export class MaritimeRouter {
     return adj;
   }
 
+  /** Precomputed arrival [seaNodeIdx, distKm, legPts] for `toPort` in `mode` */
+  private getToLinksWithPts(
+    toPort: WorldCity,
+    mode: GameMode
+  ): [number, number, number][] | undefined {
+    const rawLinks = this.portLinksByCityId[toPort.id];
+    if (!rawLinks || rawLinks.length === 0) return undefined;
+    const key = toPort.id * 4 + this.getModeIndex(mode);
+    const cached = this.toLinkPtsCache.get(key);
+    if (cached) return cached;
+
+    const out: [number, number, number][] = new Array(rawLinks.length);
+    for (let i = 0; i < rawLinks.length; i++) {
+      const [snIdx, dKm] = rawLinks[i];
+      const [slng, slat] = this.nav.seaNodes[snIdx];
+      const brg = initialBearingRad(slat, slng, toPort.lat, toPort.lng);
+      const legPts =
+        dKm *
+        seaPointsPerKm(mode, (slat + toPort.lat) * 0.5, toPort.lng, brg)
+          .ptsPerKm;
+      out[i] = [snIdx, dKm, legPts];
+    }
+    this.toLinkPtsCache.set(key, out);
+    return out;
+  }
+
   private getPortShortestTree(
     fromPort: WorldCity,
     mode: GameMode,
     jdn: number
-  ) {
+  ): PortTree {
     const canalMask = this.getCanalBitmask(jdn);
-    const key = `${fromPort.id}:${mode}:${canalMask}`;
+    const key = fromPort.id * 64 + this.getModeIndex(mode) * 16 + canalMask;
     const existing = this.portTreeCache.get(key);
     if (existing) return existing;
 
@@ -185,9 +290,9 @@ export class MaritimeRouter {
     const distPts = new Float64Array(n).fill(Infinity);
     const distKm = new Float64Array(n).fill(Infinity);
     const parent = new Int32Array(n).fill(-1);
-    const visited = new Uint8Array(n);
+    const heap = new SeaMinHeap();
 
-    const links = this.nav.portLinks[String(fromPort.id)] || [];
+    const links = this.portLinksByCityId[fromPort.id] || [];
     for (const [snIdx, dKm] of links) {
       const [slng, slat] = this.nav.seaNodes[snIdx];
       const brg = initialBearingRad(fromPort.lat, fromPort.lng, slat, slng);
@@ -202,28 +307,24 @@ export class MaritimeRouter {
         distPts[snIdx] = pts;
         distKm[snIdx] = dKm;
         parent[snIdx] = -2;
+        heap.push(snIdx, rCost);
       }
     }
 
-    for (let iter = 0; iter < n; iter++) {
-      let u = -1;
-      let best = Infinity;
-      for (let i = 0; i < n; i++) {
-        if (!visited[i] && routingDist[i] < best) {
-          best = routingDist[i];
-          u = i;
-        }
-      }
-      if (u === -1) break;
-      visited[u] = 1;
-      const baseR = routingDist[u];
+    while (heap.size > 0) {
+      const popped = heap.pop()!;
+      const u = popped.nodeId;
+      const baseR = popped.cost;
+      if (baseR > routingDist[u]) continue;
+
       const basePts = distPts[u];
       const baseKm = distKm[u];
       const edges = adj[u];
       for (let e = 0; e < edges.length; e++) {
         const edge = edges[e];
-        if (edge.canalId !== null && !this.world.isCanalOpenAt(edge.canalId, jdn)) {
-          continue;
+        if (edge.canalId !== null && (canalMask & (1 << (edge.canalId - 1))) === 0) {
+          // Fallback to exact JDN check in case canalId indexing differs
+          if (!this.world.isCanalOpenAt(edge.canalId, jdn)) continue;
         }
         const candR = baseR + edge.routingCost;
         if (candR < routingDist[edge.to]) {
@@ -231,12 +332,13 @@ export class MaritimeRouter {
           distPts[edge.to] = basePts + edge.rawPts;
           distKm[edge.to] = baseKm + edge.distKm;
           parent[edge.to] = u;
+          heap.push(edge.to, candR);
         }
       }
     }
 
-    const res = { distKm, distPts, routingDist, parent };
-    if (this.portTreeCache.size > 1600) {
+    const res: PortTree = { distKm, distPts, routingDist, parent };
+    if (this.portTreeCache.size > 2400) {
       this.portTreeCache.clear();
     }
     this.portTreeCache.set(key, res);
@@ -244,15 +346,15 @@ export class MaritimeRouter {
   }
 
   public getHarborWaterPoint(port: WorldCity): [number, number] {
-    const cached = this.harborWaterCache.get(port.id);
+    const cached = this.harborWaterCache[port.id];
     if (cached) return cached;
 
     let pt: [number, number];
-    const h = this.nav.portHarbors?.[String(port.id)];
+    const h = this.portHarborsByCityId[port.id];
     if (h && h.length === 2 && !this.world.isPointOnLand(h[1], h[0])) {
       pt = [h[0], h[1]];
     } else {
-      const links = this.nav.portLinks[String(port.id)];
+      const links = this.portLinksByCityId[port.id];
       if (links && links.length > 0) {
         const [snLng, snLat] = this.nav.seaNodes[links[0][0]];
         pt = [snLat, snLng];
@@ -262,7 +364,7 @@ export class MaritimeRouter {
         pt = [port.lat, port.lng];
       }
     }
-    this.harborWaterCache.set(port.id, pt);
+    this.harborWaterCache[port.id] = pt;
     return pt;
   }
 
@@ -275,23 +377,19 @@ export class MaritimeRouter {
     if (fromPort.id === toPort.id) return { totalKm: 0, totalPoints: 0 };
     if (!fromPort.isPort || !toPort.isPort) return null;
 
-    const toLinks = this.nav.portLinks[String(toPort.id)] || [];
-    if (toLinks.length === 0) return null;
+    const toLinks = this.getToLinksWithPts(toPort, mode);
+    if (!toLinks) return null;
 
     const tree = this.getPortShortestTree(fromPort, mode, jdn);
     let bestRouting = Infinity;
     let bestPts = Infinity;
     let bestKm = Infinity;
 
-    for (const [snIdx, dKm] of toLinks) {
-      if (!Number.isFinite(tree.routingDist[snIdx])) continue;
-      const [slng, slat] = this.nav.seaNodes[snIdx];
-      const brg = initialBearingRad(slat, slng, toPort.lat, toPort.lng);
-      const legPts =
-        dKm *
-        seaPointsPerKm(mode, (slat + toPort.lat) * 0.5, toPort.lng, brg)
-          .ptsPerKm;
-      const totR = tree.routingDist[snIdx] + legPts;
+    for (let i = 0; i < toLinks.length; i++) {
+      const [snIdx, dKm, legPts] = toLinks[i];
+      const baseR = tree.routingDist[snIdx];
+      if (!Number.isFinite(baseR)) continue;
+      const totR = baseR + legPts;
       if (totR < bestRouting) {
         bestRouting = totR;
         bestPts = tree.distPts[snIdx] + legPts;
@@ -305,7 +403,7 @@ export class MaritimeRouter {
       const hB = this.getHarborWaterPoint(toPort);
       const a = fromPort.id < toPort.id ? fromPort.id : toPort.id;
       const b = fromPort.id < toPort.id ? toPort.id : fromPort.id;
-      const key = `${a}:${b}`;
+      const key = a * 8192 + b;
       let clear = this.directWaterClearCache.get(key);
       if (clear === undefined) {
         clear = isWaterSegmentClear(hA[0], hA[1], hB[0], hB[1], this.world);
@@ -334,22 +432,18 @@ export class MaritimeRouter {
     if (fromPort.id === toPort.id) {
       return { totalKm: 0, totalPoints: 0, coords: [[fromPort.lat, fromPort.lng]] };
     }
-    const toLinks = this.nav.portLinks[String(toPort.id)] || [];
-    if (toLinks.length === 0) return null;
+    const toLinks = this.getToLinksWithPts(toPort, mode);
+    if (!toLinks) return null;
 
     const tree = this.getPortShortestTree(fromPort, mode, jdn);
     let bestRouting = Infinity;
     let bestEndSn = -1;
 
-    for (const [snIdx, dKm] of toLinks) {
-      if (!Number.isFinite(tree.routingDist[snIdx])) continue;
-      const [slng, slat] = this.nav.seaNodes[snIdx];
-      const brg = initialBearingRad(slat, slng, toPort.lat, toPort.lng);
-      const legPts =
-        dKm *
-        seaPointsPerKm(mode, (slat + toPort.lat) * 0.5, toPort.lng, brg)
-          .ptsPerKm;
-      const totR = tree.routingDist[snIdx] + legPts;
+    for (let i = 0; i < toLinks.length; i++) {
+      const [snIdx, , legPts] = toLinks[i];
+      const baseR = tree.routingDist[snIdx];
+      if (!Number.isFinite(baseR)) continue;
+      const totR = baseR + legPts;
       if (totR < bestRouting) {
         bestRouting = totR;
         bestEndSn = snIdx;

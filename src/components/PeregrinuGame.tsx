@@ -42,6 +42,7 @@ import MainController, {
 import RevealOverlay from "./RevealOverlay";
 import { normalizeChronicleEntries } from "@/lib/chronicleFormat";
 import { loadClientWorld, LoadedClientWorld } from "@/lib/clientDataLoader";
+import { pickRandomNickname } from "@/lib/nicknames";
 import {
   daysToTimePoints,
   daysToYears,
@@ -60,6 +61,7 @@ import {
   GameMode,
   PawnVisualState,
   PlayerRoundSubmission,
+  RoomServerPushEvent,
   RoomState,
   TravelMedium,
   WorldCity,
@@ -164,14 +166,17 @@ function getPolityDisplayName(world: WorldModel, polityId: number): string {
 
 export default function PeregrinuGame() {
   const [world, setWorld] = useState<LoadedClientWorld | null>(null);
+  const [globeReady, setGlobeReady] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [playerId, setPlayerId] = useState<string>("");
-  const [playerName, setPlayerName] = useState<string>("Marco Polo");
+  const [playerName, setPlayerName] = useState<string>("");
   const [selectedMode, setSelectedMode] = useState<GameMode>("efficient");
   const [initialUrlCode, setInitialUrlCode] = useState<string>("");
 
   const [room, setRoom] = useState<RoomState | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const renameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState<number>(0);
   const [busy, setBusy] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -331,14 +336,30 @@ export default function PeregrinuGame() {
   useEffect(() => {
     setPlayerId(getOrCreatePlayerId());
     const savedName = window.localStorage.getItem("peregrinu_player_name");
-    if (savedName) setPlayerName(savedName);
+    if (
+      savedName &&
+      savedName.trim() &&
+      savedName.trim().toLowerCase() !== "marco polo"
+    ) {
+      setPlayerName(savedName);
+    } else {
+      const rnd = pickRandomNickname();
+      setPlayerName(rnd);
+      window.localStorage.setItem("peregrinu_player_name", rnd);
+    }
 
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get("room");
     if (roomParam) setInitialUrlCode(roomParam.toUpperCase());
 
     loadClientWorld()
-      .then((w) => setWorld(w))
+      .then((w) => {
+        setWorld(w);
+        // Yield a frame so lobby interactions stay responsive while Globe3D initializes
+        requestAnimationFrame(() => {
+          setTimeout(() => setGlobeReady(true), 40);
+        });
+      })
       .catch((err) => {
         console.error(err);
         setLoadError(
@@ -347,11 +368,58 @@ export default function PeregrinuGame() {
       });
   }, []);
 
+  const syncNicknameToRoom = useCallback(
+    (nextName: string) => {
+      if (!room || room.status !== "lobby" || !playerId) return;
+      if (renameTimerRef.current) clearTimeout(renameTimerRef.current);
+      renameTimerRef.current = setTimeout(async () => {
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({ type: "rename", playerName: nextName })
+          );
+          return;
+        }
+        try {
+          const res = await fetch(`/api/rooms/${room.code}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "rename",
+              playerId,
+              playerName: nextName,
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.room) setRoom(data.room);
+          }
+        } catch {
+          // Ignore transient rename error
+        }
+      }, 220);
+    },
+    [room, playerId]
+  );
+
   const handlePlayerNameChange = (nm: string) => {
     setPlayerName(nm);
     if (typeof window !== "undefined") {
       window.localStorage.setItem("peregrinu_player_name", nm);
     }
+    syncNicknameToRoom(nm);
+  };
+
+  const handleRandomizeName = () => {
+    const exclude = new Set<string>([
+      playerName,
+      ...(room?.players.map((p) => p.name) || []),
+    ]);
+    const next = pickRandomNickname(exclude);
+    setPlayerName(next);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("peregrinu_player_name", next);
+    }
+    syncNicknameToRoom(next);
   };
 
   const nextSettleEvent = useMemo<SettleEventCandidate | null>(() => {
@@ -428,6 +496,16 @@ export default function PeregrinuGame() {
         chronicle: override.chronicle ?? ph.chronicle,
       };
       try {
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: "submit",
+              submission: payload,
+              forceReplace: Boolean(override.forceReplace),
+            })
+          );
+          return;
+        }
         const res = await fetch(`/api/rooms/${room.code}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -478,11 +556,11 @@ export default function PeregrinuGame() {
     const startCity = wm.cities[currentRoundSpec.startCityId];
     // Safety guard: if server bundles were regenerated while this browser tab was open,
     // reload client world datasets immediately so client & server city IDs never disagree!
-    const bp0 = currentRoundSpec.bestPath?.path?.[0];
     if (
-      startCity &&
-      bp0 &&
-      haversineKm(startCity.lat, startCity.lng, bp0.lat, bp0.lng) > 250
+      room.worldVersion &&
+      world.version &&
+      world.version !== "unversioned" &&
+      room.worldVersion !== world.version
     ) {
       initializedRoundKeyRef.current = "";
       loadClientWorld(true)
@@ -583,29 +661,160 @@ export default function PeregrinuGame() {
     frameCamera(startCity.lat, startCity.lng, 1.22, true);
   }, [world, room, currentRoundSpec, frameCamera]);
 
-  // Poll multiplayer room state
+  // Establish push-only WebSocket connection with the room (replaces 2s HTTP polling!)
   useEffect(() => {
-    if (!room || !playerId) return;
-    const interval = setInterval(async () => {
-      try {
-        const res = await fetch(
-          `/api/rooms/${room.code}?playerId=${encodeURIComponent(playerId)}`,
-          { cache: "no-store" }
-        );
-        if (res.ok) {
-          const data = await res.json();
-          if (data.room) {
-            setRoom(data.room);
-            if (data.serverNow) {
-              setServerClockOffsetMs(data.serverNow - Date.now());
-            }
-          }
-        }
-      } catch {
-        // Ignore transient poll error
+    if (!room?.code || !playerId) {
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
       }
-    }, 1500);
-    return () => clearInterval(interval);
+      return;
+    }
+
+    const code = room.code;
+    let disposed = false;
+    let socket: WebSocket | null = null;
+    let sse: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let retryDelayMs = 800;
+
+    const applyServerPush = (ev: RoomServerPushEvent) => {
+      if ("serverNow" in ev && typeof ev.serverNow === "number") {
+        setServerClockOffsetMs(ev.serverNow - Date.now());
+      }
+      if (
+        ev.type === "room_snapshot" ||
+        ev.type === "round_start" ||
+        ev.type === "round_end" ||
+        ev.type === "rematch"
+      ) {
+        setRoom(ev.room);
+      } else if (ev.type === "player_joined" || ev.type === "player_updated") {
+        setRoom((prev) =>
+          prev && prev.code === code
+            ? { ...prev, players: ev.players, updatedAt: ev.updatedAt }
+            : prev
+        );
+      } else if (ev.type === "mode_changed") {
+        setRoom((prev) =>
+          prev && prev.code === code
+            ? {
+                ...prev,
+                mode: ev.mode,
+                roundDurationSec: ev.roundDurationSec,
+                updatedAt: ev.updatedAt,
+              }
+            : prev
+        );
+      } else if (ev.type === "player_locked") {
+        setRoom((prev) => {
+          if (!prev || prev.code !== code) return prev;
+          const curSubs = prev.submissions[ev.roundNumber] || {};
+          return {
+            ...prev,
+            updatedAt: ev.updatedAt,
+            submissions: {
+              ...prev.submissions,
+              [ev.roundNumber]: {
+                ...curSubs,
+                [ev.submission.playerId]: ev.submission,
+              },
+            },
+          };
+        });
+      }
+    };
+
+    const startSseFallback = () => {
+      if (disposed || sse) return;
+      const es = new EventSource(
+        `/api/rooms/${encodeURIComponent(code)}/events?playerId=${encodeURIComponent(playerId)}`
+      );
+      sse = es;
+      es.onmessage = (msg) => {
+        try {
+          applyServerPush(JSON.parse(msg.data) as RoomServerPushEvent);
+        } catch {
+          // Ignore malformed event
+        }
+      };
+      es.onerror = () => {
+        es.close();
+        sse = null;
+        if (!disposed) {
+          reconnectTimer = setTimeout(connectWebSocket, retryDelayMs);
+          retryDelayMs = Math.min(retryDelayMs * 2, 10000);
+        }
+      };
+    };
+
+    const connectWebSocket = () => {
+      if (disposed) return;
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const url = `${proto}//${window.location.host}/api/rooms/${encodeURIComponent(code)}/ws?playerId=${encodeURIComponent(playerId)}`;
+      let opened = false;
+
+      const ws = new WebSocket(url);
+      socket = ws;
+      wsRef.current = ws;
+
+      ws.addEventListener("open", () => {
+        opened = true;
+        retryDelayMs = 800;
+        heartbeatTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "ping" }));
+          }
+        }, 25000);
+      });
+
+      ws.addEventListener("message", (msg) => {
+        try {
+          const ev = JSON.parse(String(msg.data)) as RoomServerPushEvent;
+          applyServerPush(ev);
+        } catch {
+          // Ignore malformed message
+        }
+      });
+
+      ws.addEventListener("close", () => {
+        if (heartbeatTimer) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
+        if (wsRef.current === ws) wsRef.current = null;
+        if (disposed) return;
+        if (!opened) {
+          // Fallback to SSE stream if running under bare next dev without WS upgrade handler
+          startSseFallback();
+          return;
+        }
+        reconnectTimer = setTimeout(connectWebSocket, retryDelayMs);
+        retryDelayMs = Math.min(retryDelayMs * 2, 10000);
+      });
+
+      ws.addEventListener("error", () => {
+        // Error fires right before close
+      });
+    };
+
+    connectWebSocket();
+
+    return () => {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if (socket) {
+        socket.close();
+        socket = null;
+      }
+      if (sse) {
+        sse.close();
+        sse = null;
+      }
+      wsRef.current = null;
+    };
   }, [room?.code, playerId]);
 
   // Countdown timer
@@ -2627,7 +2836,15 @@ export default function PeregrinuGame() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to join room");
-      setRoom(data.room);
+      const joinedRoom = data.room as RoomState;
+      const self = joinedRoom.players.find((p) => p.id === playerId);
+      if (self && self.name) {
+        setPlayerName(self.name);
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem("peregrinu_player_name", self.name);
+        }
+      }
+      setRoom(joinedRoom);
       if (data.serverNow) setServerClockOffsetMs(data.serverNow - Date.now());
     } catch (e: unknown) {
       setErrorMsg(e instanceof Error ? e.message : "Error joining room");
@@ -2639,6 +2856,10 @@ export default function PeregrinuGame() {
   const handleSelectModeInLobby = async (mode: GameMode) => {
     setSelectedMode(mode);
     if (room && room.status === "lobby") {
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: "set_mode", mode }));
+        return;
+      }
       const res = await fetch(`/api/rooms/${room.code}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2674,6 +2895,10 @@ export default function PeregrinuGame() {
 
   const handleNextRound = async () => {
     if (!room) return;
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "next_round" }));
+      return;
+    }
     const res = await fetch(`/api/rooms/${room.code}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2690,6 +2915,10 @@ export default function PeregrinuGame() {
     if (!room) return;
     initializedRoundKeyRef.current = "";
     revealTriggeredKeyRef.current = "";
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "rematch", mode: room.mode }));
+      return;
+    }
     const res = await fetch(`/api/rooms/${room.code}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2884,11 +3113,40 @@ export default function PeregrinuGame() {
     );
   }
 
-  if (!world) {
+  if (!world || (!globeReady && (!room || room.status === "lobby"))) {
+    // Non-blocking Local-First Lobby: never block LobbyOverlay behind a full-screen spinner!
+    if (!room || room.status === "lobby") {
+      return (
+        <main
+          id="peregrinu-game-root"
+          className="fixed inset-0 w-full h-full overflow-hidden select-none bg-[#93bdd0]"
+        >
+          <LobbyOverlay
+            room={room}
+            playerId={playerId}
+            playerName={playerName}
+            onPlayerNameChange={handlePlayerNameChange}
+            onRandomizeName={handleRandomizeName}
+            worldReady={Boolean(world)}
+            selectedMode={selectedMode}
+            onSelectMode={handleSelectModeInLobby}
+            initialJoinCode={initialUrlCode}
+            busy={busy}
+            errorMsg={errorMsg}
+            onStartSolo={handleStartSolo}
+            onCreateRoom={handleCreateRoom}
+            onJoinRoom={handleJoinRoom}
+            onHostStartMatch={handleHostStartMatch}
+            onLeaveRoom={() => setRoom(null)}
+          />
+        </main>
+      );
+    }
+
     return (
       <div
         id="loading-screen"
-        className="fixed inset-0 w-full h-full flex flex-col items-center justify-center"
+        className="fixed inset-0 w-full h-full flex flex-col items-center justify-center bg-[#93bdd0]"
       >
         <div id="loading-card" className="atlas-paper px-8 py-6 text-center">
           <div className="w-8 h-8 border-2 border-[#8b261d] border-t-transparent animate-spin mx-auto mb-3" />
@@ -2896,7 +3154,7 @@ export default function PeregrinuGame() {
             PEREGRINU
           </h2>
           <p className="text-xs italic text-[#574430] mt-1">
-            Charting coastlines, canals, and historical borders...
+            Finalizing cached historical atlas...
           </p>
         </div>
       </div>
@@ -2963,6 +3221,8 @@ export default function PeregrinuGame() {
     >
       <Globe3D
         world={wm}
+        precompiledMesh={world.meshBuffer}
+        paused={!room || room.status === "lobby"}
         currentJdn={displayedJdn}
         mode={room?.mode || selectedMode}
         livePawnRef={livePawnRef}
@@ -3597,6 +3857,8 @@ export default function PeregrinuGame() {
           playerId={playerId}
           playerName={playerName}
           onPlayerNameChange={handlePlayerNameChange}
+          onRandomizeName={handleRandomizeName}
+          worldReady={Boolean(world)}
           selectedMode={selectedMode}
           onSelectMode={handleSelectModeInLobby}
           initialJoinCode={initialUrlCode}

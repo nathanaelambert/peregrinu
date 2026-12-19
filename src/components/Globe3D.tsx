@@ -28,6 +28,7 @@ import {
   buildSphericalLineGeometry,
   buildSphericalPolygonGeometry,
   buildUnifiedAtomicRegionsGeometry,
+  unpackPrecompiledWorldMesh,
 } from "@/lib/sphericalMesh";
 import {
   CanalRecord,
@@ -75,6 +76,8 @@ export type CountryVisibilityMode =
 
 interface Globe3DProps {
   world: WorldModel;
+  precompiledMesh?: ArrayBuffer | null;
+  paused?: boolean;
   currentJdn: number;
   mode: GameMode;
   livePawnRef: React.MutableRefObject<LivePawnSync>;
@@ -333,6 +336,8 @@ const EDITOR_PAINTED_HEX = 0xd93829;
 
 export default function Globe3D({
   world,
+  precompiledMesh = null,
+  paused = false,
   currentJdn,
   mode,
   livePawnRef,
@@ -379,6 +384,8 @@ export default function Globe3D({
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const radialDivRef = useRef<HTMLDivElement | null>(null);
   const tooltipDivRef = useRef<HTMLDivElement | null>(null);
+  const sceneDirtyRef = useRef<boolean>(true);
+  sceneDirtyRef.current = true;
 
   const screenCityTargetsRef = useRef<
     {
@@ -401,6 +408,7 @@ export default function Globe3D({
 
   const propsRef = useRef({
     world,
+    paused,
     currentJdn,
     mode,
     countryVisibilityMode,
@@ -441,6 +449,7 @@ export default function Globe3D({
   });
   propsRef.current = {
     world,
+    paused,
     currentJdn,
     mode,
     countryVisibilityMode,
@@ -631,11 +640,12 @@ export default function Globe3D({
     );
 
     // LAYER 3, 4 & 5 (R = 1.0000): Unified Atomic Regions Mesh (1 draw call!) + Shared Topological Coastlines & Land Borders!
-    const unifiedRegions = buildUnifiedAtomicRegionsGeometry(
-      world.regions,
-      MAP_SURFACE_R,
-      2.0
-    );
+    const unpackedMesh = precompiledMesh
+      ? unpackPrecompiledWorldMesh(precompiledMesh)
+      : null;
+    const unifiedRegions =
+      unpackedMesh?.unifiedRegions ||
+      buildUnifiedAtomicRegionsGeometry(world.regions, MAP_SURFACE_R, 2.0);
     const regionsMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 1.0,
@@ -648,7 +658,9 @@ export default function Globe3D({
     regionsMesh.renderOrder = 3;
     scene.add(regionsMesh);
 
-    const borderPools = buildSharedBorderPools(world.arcs, MAP_SURFACE_R, 1.6);
+    const borderPools =
+      unpackedMesh?.borderPools ||
+      buildSharedBorderPools(world.arcs, MAP_SURFACE_R, 1.6);
 
     const coastLineMat = new THREE.LineBasicMaterial({
       color: 0x466678,
@@ -876,6 +888,8 @@ export default function Globe3D({
       obj.renderOrder = 11;
     });
     scene.add(pawnGroup);
+
+    renderer.compile(scene, camera);
 
     sceneRefs.current = {
       oceanSphere,
@@ -1339,6 +1353,7 @@ export default function Globe3D({
       const curDpr = Math.min(window.devicePixelRatio || 1, 2);
       viewW = w;
       viewH = h;
+      sceneDirtyRef.current = true;
       const clampedOffset = Math.min(
         Math.max(0, propsRef.current.verticalCenterOffsetPx || 0),
         Math.round(h * 0.15)
@@ -2037,9 +2052,24 @@ export default function Globe3D({
     const geoNorthTmp = new THREE.Vector3();
     const screenUpAtPawn = new THREE.Vector3();
 
+    let hasRenderedFrame = false;
+    let prevPawnLat = NaN;
+    let prevPawnLng = NaN;
+    let prevPawnBrg = NaN;
+    let prevPawnState = "";
+    let prevCamX = NaN;
+    let prevCamY = NaN;
+    let prevCamZ = NaN;
+    let prevViewOff = NaN;
+    let lastIdleAnimAt = 0;
+    let lastFrameRenderMs = 0;
+
     const animate = (timeMs: number) => {
       animId = requestAnimationFrame(animate);
       const pr = propsRef.current;
+      if (pr.paused || (typeof document !== "undefined" && document.hidden)) {
+        return;
+      }
       const cs = camSphericalRef.current;
       const lp = livePawnRef.current;
 
@@ -2189,7 +2219,54 @@ export default function Globe3D({
           curViewOffsetY = targetOffsetY;
         }
         applyCameraProjection(viewW, viewH, curViewOffsetY);
+        sceneDirtyRef.current = true;
       }
+
+      const camMovedNow =
+        !hasRenderedFrame ||
+        Math.abs(camPos.x - prevCamX) > 1e-6 ||
+        Math.abs(camPos.y - prevCamY) > 1e-6 ||
+        Math.abs(camPos.z - prevCamZ) > 1e-6 ||
+        Math.abs(curViewOffsetY - prevViewOff) > 1e-3;
+      const pawnMovedNow =
+        lp.lat !== prevPawnLat ||
+        lp.lng !== prevPawnLng ||
+        Math.abs(lp.bearingRad - prevPawnBrg) > 1e-4 ||
+        lp.pawnState !== prevPawnState ||
+        lp.speedRatio > 0.02;
+      const trailOrFxActive =
+        pr.isReplayPlaying ||
+        stampedTrailPoints.length > 0 ||
+        Boolean(pr.floatingEvents && pr.floatingEvents.length > 0);
+      const hasIdlePawnAnim =
+        pr.showPawn3D &&
+        (lp.pawnState === "boat" || lp.pawnState === "house");
+      const idleAnimDue =
+        hasIdlePawnAnim &&
+        (lastFrameRenderMs < 40 || timeMs - lastIdleAnimAt >= 200);
+
+      if (
+        !sceneDirtyRef.current &&
+        !camMovedNow &&
+        !pawnMovedNow &&
+        !trailOrFxActive &&
+        !idleAnimDue
+      ) {
+        return;
+      }
+
+      const renderStartMs = performance.now();
+      sceneDirtyRef.current = false;
+      hasRenderedFrame = true;
+      prevCamX = camPos.x;
+      prevCamY = camPos.y;
+      prevCamZ = camPos.z;
+      prevViewOff = curViewOffsetY;
+      prevPawnLat = lp.lat;
+      prevPawnLng = lp.lng;
+      prevPawnBrg = lp.bearingRad;
+      prevPawnState = lp.pawnState;
+      if (idleAnimDue) lastIdleAnimAt = timeMs;
 
       camera.position.copy(camPos);
       camera.up.copy(camUp);
@@ -2473,6 +2550,7 @@ export default function Globe3D({
       }
 
       renderer.render(scene, camera);
+      lastFrameRenderMs = performance.now() - renderStartMs;
 
       // =========================================================================
       // RETINA 2D OVERLAY:
@@ -2890,7 +2968,7 @@ export default function Globe3D({
       citySelRingMat.dispose();
       renderer.dispose();
     };
-  }, [world, livePawnRef]);
+  }, [world, precompiledMesh, livePawnRef]);
 
   useEffect(() => {
     if (!zoomSignal || zoomSignal.seq === 0) return;

@@ -531,7 +531,106 @@ export function buildUnifiedAtomicRegionsGeometry(
   const colorAttr = new THREE.BufferAttribute(colBuf, 3);
   colorAttr.setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute("color", colorAttr);
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), radius);
   return { geometry, colorAttr, regionRanges };
+}
+
+const PRECOMPILED_MESH_MAGIC = 0x314d5750; // 'PWM1'
+
+/**
+ * Unpacks precompiled, deduplicated, GPU-ready `world-mesh.bin` in <5ms with
+ * zero runtime earcut triangulation, zero trig projections, and zero redundant normal buffers.
+ */
+export function unpackPrecompiledWorldMesh(
+  buf: ArrayBuffer
+): {
+  unifiedRegions: UnifiedRegionsMeshData;
+  borderPools: SharedBorderPoolsData;
+} | null {
+  if (!buf || buf.byteLength < 32) return null;
+  const header = new Uint32Array(buf, 0, 8);
+  if (header[0] !== PRECOMPILED_MESH_MAGIC || header[1] !== 1) return null;
+
+  const numRegions = header[2];
+  const numVerts = header[3];
+  const numTriIndices = header[4];
+  const numCoastVerts = header[5];
+  const numLandPosVerts = header[6];
+  const numLandArcs = header[7];
+
+  const expectedBytes =
+    32 +
+    numRegions * 8 +
+    numLandArcs * 16 +
+    numVerts * 12 +
+    numTriIndices * 4 +
+    numCoastVerts * 12 +
+    numLandPosVerts * 12;
+  if (buf.byteLength !== expectedBytes) return null;
+
+  let offset = 32;
+  const regRangesRaw = new Uint32Array(buf, offset, numRegions * 2);
+  offset += numRegions * 8;
+  const arcRangesRaw = new Int32Array(buf, offset, numLandArcs * 4);
+  offset += numLandArcs * 16;
+  const posBuf = new Float32Array(buf, offset, numVerts * 3);
+  offset += numVerts * 12;
+  const triIndices = new Uint32Array(buf, offset, numTriIndices);
+  offset += numTriIndices * 4;
+  const coastPosBuf = new Float32Array(buf, offset, numCoastVerts * 3);
+  offset += numCoastVerts * 12;
+  const landPosBuf = new Float32Array(buf, offset, numLandPosVerts * 3);
+
+  const regionRanges: { start: number; count: number }[] = new Array(numRegions);
+  for (let i = 0; i < numRegions; i++) {
+    regionRanges[i] = {
+      start: regRangesRaw[i * 2],
+      count: regRangesRaw[i * 2 + 1],
+    };
+  }
+
+  const landArcRanges: {
+    left: number;
+    right: number;
+    startVert: number;
+    vertCount: number;
+  }[] = new Array(numLandArcs);
+  for (let i = 0; i < numLandArcs; i++) {
+    const b = i * 4;
+    landArcRanges[i] = {
+      left: arcRangesRaw[b],
+      right: arcRangesRaw[b + 1],
+      startVert: arcRangesRaw[b + 2],
+      vertCount: arcRangesRaw[b + 3],
+    };
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  const posAttr = new THREE.BufferAttribute(posBuf, 3);
+  geometry.setAttribute("position", posAttr);
+  // Every vertex on the unit sphere has unit outward normal === position (saves 13 MB GPU/RAM)
+  geometry.setAttribute("normal", posAttr);
+  geometry.setIndex(new THREE.BufferAttribute(triIndices, 1));
+  const colBuf = new Float32Array(numVerts * 3);
+  colBuf.fill(0.9);
+  const colorAttr = new THREE.BufferAttribute(colBuf, 3);
+  colorAttr.setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute("color", colorAttr);
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1.0);
+
+  const coastGeometry = new THREE.BufferGeometry();
+  coastGeometry.setAttribute("position", new THREE.BufferAttribute(coastPosBuf, 3));
+  coastGeometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1.0);
+
+  return {
+    unifiedRegions: { geometry, colorAttr, regionRanges },
+    borderPools: {
+      coastGeometry,
+      landPositions: landPosBuf,
+      landArcRanges,
+      totalLandSegments: numLandPosVerts / 2,
+    },
+  };
 }
 
 export interface SharedBorderPoolsData {

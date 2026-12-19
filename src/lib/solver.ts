@@ -211,6 +211,19 @@ function computeSmoothRegionLandPath(
   return { coords: pts, totalKm, totalPts };
 }
 
+export function EMPTY_BEST_PATH(): RoundSpec["bestPath"] {
+  return {
+    yearsElapsed: 0,
+    daysElapsed: 0,
+    landKm: 0,
+    seaKm: 0,
+    totalPoints: 0,
+    path: [],
+    summarySteps: [],
+    chronicle: [],
+  };
+}
+
 export class SpaceTimeSolver {
   public readonly world: WorldModel;
   private seaRouter: MaritimeRouter;
@@ -218,9 +231,9 @@ export class SpaceTimeSolver {
   private spatialLandCandidates: { to: number; distKm: number }[][];
   private enclaveCompCache = new Map<number, Int32Array>();
 
-  constructor(world: WorldModel) {
+  constructor(world: WorldModel, seaRouter?: MaritimeRouter) {
     this.world = world;
-    this.seaRouter = new MaritimeRouter(world);
+    this.seaRouter = seaRouter || new MaritimeRouter(world);
 
     const jdnSet = new Set<number>([world.baselineJdn]);
     for (const ev of world.events) {
@@ -236,6 +249,7 @@ export class SpaceTimeSolver {
       for (let j = 0; j < n; j++) {
         if (i === j) continue;
         const cj = world.cities[j];
+        if (Math.abs(ci.lat - cj.lat) > 20.5) continue;
         const dKm = haversineKm(ci.lat, ci.lng, cj.lat, cj.lng);
         if (dKm <= 2200) {
           near.push({ to: j, distKm: dKm });
@@ -374,6 +388,22 @@ export class SpaceTimeSolver {
           prevAction[ns] = 1;
           prevKm[ns] = 0;
           heap.push(ns, nd);
+        }
+      }
+
+      // Dominance pruning: if we arrived at (tIdx, uId) purely by settling from tIdx-1,
+      // and neither uPid nor any canal changed on jdns[tIdx], expanding land/sea moves here
+      // is strictly dominated by moving at tIdx-1 and settling at the destination.
+      if (tIdx > 0 && prevAction[s] === 1) {
+        const prevJdn = jdns[tIdx - 1];
+        const canalChanged =
+          this.seaRouter.getCanalBitmask(curJdn) !==
+          this.seaRouter.getCanalBitmask(prevJdn);
+        if (!canalChanged) {
+          const touched = this.world.getTouchedPolitiesAtJdn(curJdn);
+          if (!touched || !touched.has(uPid)) {
+            continue;
+          }
         }
       }
 
@@ -685,7 +715,11 @@ export class SpaceTimeSolver {
     };
   }
 
-  public generateRounds(count: number, mode: GameMode): RoundSpec[] {
+  public generateRounds(
+    count: number,
+    mode: GameMode,
+    solveBestPathsImmediately = true
+  ): RoundSpec[] {
     const cities = this.world.cities;
     const rounds: RoundSpec[] = [];
 
@@ -734,6 +768,18 @@ export class SpaceTimeSolver {
           35
         );
         if (destId !== null) {
+          if (!solveBestPathsImmediately) {
+            usedCityIds.add(startCity.id);
+            usedCityIds.add(destId);
+            chosen = {
+              roundNumber: r + 1,
+              startCityId: startCity.id,
+              destCityId: destId,
+              startJdn,
+              bestPath: EMPTY_BEST_PATH(),
+            };
+            break;
+          }
           const best = this.solve(startCity.id, destId, startJdn, mode, 40);
           if (best) {
             usedCityIds.add(startCity.id);
@@ -767,45 +813,47 @@ export class SpaceTimeSolver {
         usedCityIds.add(c1.id);
         usedCityIds.add(c2.id);
         const pid1 = this.world.getCityOwnerAt(c1.id, fbJdn);
-        const best = this.solve(c1.id, c2.id, fbJdn, mode, 60) || {
-          yearsElapsed: 6,
-          daysElapsed: 2191,
-          landKm: 800,
-          seaKm: 6500,
-          totalPoints: 7450,
-          path: [
-            {
-              lat: c1.lat,
-              lng: c1.lng,
-              jdn: fbJdn,
-              medium: "land",
-              polityId: pid1,
-              cityId: c1.id,
-            },
-            {
-              lat: c2.lat,
-              lng: c2.lng,
-              jdn: fbJdn + 2191,
-              medium: "sea",
-              polityId: this.world.getCityOwnerAt(c2.id, fbJdn + 2191),
-              cityId: c2.id,
-            },
-          ],
-          summarySteps: [`${c1.name}, ${this.world.polities[pid1]?.name || ""}`],
-          chronicle: [
-            {
-              kind: "arrival",
-              text: `${c1.name}, ${this.world.polities[pid1]?.name || ""}`,
-              jdn: fbJdn,
-              lat: c1.lat,
-              lng: c1.lng,
-              medium: "land",
-              pawnState: "stagecoach",
-              polityId: pid1,
-              cityId: c1.id,
-            },
-          ],
-        };
+        const best = solveBestPathsImmediately
+          ? this.solve(c1.id, c2.id, fbJdn, mode, 60) || {
+              yearsElapsed: 6,
+              daysElapsed: 2191,
+              landKm: 800,
+              seaKm: 6500,
+              totalPoints: 7450,
+              path: [
+                {
+                  lat: c1.lat,
+                  lng: c1.lng,
+                  jdn: fbJdn,
+                  medium: "land",
+                  polityId: pid1,
+                  cityId: c1.id,
+                },
+                {
+                  lat: c2.lat,
+                  lng: c2.lng,
+                  jdn: fbJdn + 2191,
+                  medium: "sea",
+                  polityId: this.world.getCityOwnerAt(c2.id, fbJdn + 2191),
+                  cityId: c2.id,
+                },
+              ],
+              summarySteps: [`${c1.name}, ${this.world.polities[pid1]?.name || ""}`],
+              chronicle: [
+                {
+                  kind: "arrival",
+                  text: `${c1.name}, ${this.world.polities[pid1]?.name || ""}`,
+                  jdn: fbJdn,
+                  lat: c1.lat,
+                  lng: c1.lng,
+                  medium: "land",
+                  pawnState: "stagecoach",
+                  polityId: pid1,
+                  cityId: c1.id,
+                },
+              ],
+            }
+          : EMPTY_BEST_PATH();
         chosen = {
           roundNumber: r + 1,
           startCityId: c1.id,
@@ -843,6 +891,7 @@ export class SpaceTimeSolver {
     const totalStates = nT * nCities;
 
     const dist = new Float64Array(totalStates).fill(Infinity);
+    const arrivedByWait = new Uint8Array(totalStates);
     const bestArrivalJdnByCity = new Int32Array(nCities).fill(-1);
     const bestCostByCity = new Float64Array(nCities).fill(Infinity);
     const portsByTimePolity: (Map<number, WorldCity[]> | null)[] = new Array(nT).fill(null);
@@ -900,7 +949,21 @@ export class SpaceTimeSolver {
         const ns = (tIdx + 1) * nCities + uId;
         if (nd < dist[ns]) {
           dist[ns] = nd;
+          arrivedByWait[ns] = 1;
           heap.push(ns, nd);
+        }
+      }
+
+      if (tIdx > 0 && arrivedByWait[s] === 1) {
+        const prevJdn = jdns[tIdx - 1];
+        const canalChanged =
+          this.seaRouter.getCanalBitmask(curJdn) !==
+          this.seaRouter.getCanalBitmask(prevJdn);
+        if (!canalChanged) {
+          const touched = this.world.getTouchedPolitiesAtJdn(curJdn);
+          if (!touched || !touched.has(uPid)) {
+            continue;
+          }
         }
       }
 
@@ -916,6 +979,7 @@ export class SpaceTimeSolver {
           const nd = d + pts;
           if (nd < dist[ns]) {
             dist[ns] = nd;
+            arrivedByWait[ns] = 0;
             heap.push(ns, nd);
           }
         }
@@ -932,6 +996,7 @@ export class SpaceTimeSolver {
           const nd = d + seaCost.totalPoints;
           if (nd < dist[ns]) {
             dist[ns] = nd;
+            arrivedByWait[ns] = 0;
             heap.push(ns, nd);
           }
         }

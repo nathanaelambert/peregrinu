@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
+  broadcastPlayerEvent,
+} from "@/lib/roomRealtime";
+import {
   createRoom,
   joinRoom,
   sanitizeRoomForViewer,
@@ -17,7 +20,7 @@ export async function POST(req: NextRequest) {
 
     if (action === "create") {
       const hostId = String(body.playerId || "");
-      const hostName = String(body.playerName || "Host");
+      const hostName = String(body.playerName || "");
       const mode = (["efficient", "quick", "adventurer"].includes(body.mode)
         ? body.mode
         : "efficient") as GameMode;
@@ -45,7 +48,7 @@ export async function POST(req: NextRequest) {
     if (action === "join") {
       const code = String(body.code || "");
       const playerId = String(body.playerId || "");
-      const playerName = String(body.playerName || "Traveler");
+      const playerName = String(body.playerName || "");
       if (!code || !playerId) {
         return NextResponse.json(
           { error: "Missing invite code or playerId" },
@@ -57,6 +60,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(
           { error: res.error || "Unable to join room" },
           { status: 400 }
+        );
+      }
+      if (res.player) {
+        broadcastPlayerEvent(
+          res.room,
+          res.isNew ? "player_joined" : "player_updated",
+          res.player
         );
       }
       return NextResponse.json({

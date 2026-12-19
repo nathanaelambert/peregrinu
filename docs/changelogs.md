@@ -2,16 +2,17 @@
 1. 
 3. ![clip land](image-11.png). The replay "optimal" cheats and clips through land while sailing. 
 
-## 2026 - Deployment
-
 ## 2026 - Level Generation
 1. The level generation is boring and repetitive. 
 
-## 2026 Dec 18 TODO - Multiplayer
+
+
+
+## 2026 Dec 18 20:30 - Multiplayer
 1. Assign a random nickname to players when they join a room. I don't want all players to be called "Marco Polo". Let players choose their nickname.
 2. The client polls the room every 2s or so. This should be changed where the client establishes a websocket with the room instead.
 3. The app is very slow for clients tat are not the host. The app should be local first. All the info about the map geometry, polities, and events can be downloaded in the background from the moment players request the homepage with the lobby for both hosts and guests. The server only needs to push events like "round start {start_date}, {start_city}, {destination_city}", "round_end", "player_joined" to players in a room.
-4. Pressing "Begin Solo Expedition" takes a surprisingly long time. Check what is slowing things down. If it's recovering all the geogspatial data from the db and compiling it into usable elements this can be optimized as follows: we know exactly what player are gonna need (the whole map and all events). This can be precompiled + compressed as a resource that is sent in a non-blocking way to clients. This resource rarely expires (unless I update the map in a later change), so it can be cached by clients locally and it should be kept so that it doesn't need to be refetched every day. 
+4. Pressing "Begin Solo Expedition" takes a surprisingly long time. Check what is slowing things down. Show me the trace of the call for both the host and the guest. If it's recovering all the geogspatial data from the db and compiling it into usable elements this can be optimized as follows: we know exactly what player are gonna need (the whole map and all events). This can be precompiled + compressed as a resource that is sent in a non-blocking way to clients. This resource rarely expires (unless I update the map in a later change), so it can be cached by clients locally and it should be kept so that it doesn't need to be refetched every day. 
 
 --------------------------------------------------------------------------------------
 --------------------------------------------------------------------------------------

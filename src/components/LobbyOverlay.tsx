@@ -1,11 +1,12 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Check,
   Compass,
   Copy,
   Crown,
+  Dices,
   Mountain,
   Play,
   Timer,
@@ -18,6 +19,8 @@ interface LobbyOverlayProps {
   playerId: string;
   playerName: string;
   onPlayerNameChange: (name: string) => void;
+  onRandomizeName: () => void;
+  worldReady: boolean;
   selectedMode: GameMode;
   onSelectMode: (mode: GameMode) => void;
   initialJoinCode: string;
@@ -69,6 +72,8 @@ export default function LobbyOverlay({
   playerId,
   playerName,
   onPlayerNameChange,
+  onRandomizeName,
+  worldReady,
   selectedMode,
   onSelectMode,
   initialJoinCode,
@@ -83,6 +88,12 @@ export default function LobbyOverlay({
   const [joinCode, setJoinCode] = useState(initialJoinCode);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    if (initialJoinCode && !joinCode) {
+      setJoinCode(initialJoinCode);
+    }
+  }, [initialJoinCode, joinCode]);
 
   const isHost = Boolean(
     room?.players.find((p) => p.id === playerId)?.isHost
@@ -147,17 +158,29 @@ export default function LobbyOverlay({
                 htmlFor="lobby-traveler-name-input"
                 className="block text-[11px] font-bold uppercase tracking-widest text-[#574430] mb-1"
               >
-                Traveler&apos;s Name
+                Traveler&apos;s Nickname
               </label>
-              <input
-                id="lobby-traveler-name-input"
-                type="text"
-                maxLength={24}
-                value={playerName}
-                onChange={(e) => onPlayerNameChange(e.target.value)}
-                placeholder="e.g. Alexander von Humboldt"
-                className="w-full bg-[#faf5e8] border border-[#6e5638] focus:border-[#8b261d] focus:outline-none px-3.5 py-2 text-sm text-[#23170e]"
-              />
+              <div className="flex gap-2">
+                <input
+                  id="lobby-traveler-name-input"
+                  type="text"
+                  maxLength={24}
+                  value={playerName}
+                  onChange={(e) => onPlayerNameChange(e.target.value)}
+                  placeholder="Enter nickname or roll random..."
+                  className="flex-1 bg-[#faf5e8] border border-[#6e5638] focus:border-[#8b261d] focus:outline-none px-3.5 py-2 text-sm text-[#23170e]"
+                />
+                <button
+                  id="lobby-randomize-name-button"
+                  type="button"
+                  onClick={onRandomizeName}
+                  title="Assign random explorer nickname"
+                  className="atlas-btn px-3 py-2 text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Dices className="w-4 h-4 text-[#8b261d]" />
+                  <span className="hidden sm:inline">Random</span>
+                </button>
+              </div>
             </div>
 
             {/* Game Modes */}
@@ -353,6 +376,29 @@ export default function LobbyOverlay({
               <div className="text-[11px] font-bold uppercase tracking-widest text-[#574430] mb-1.5">
                 Assembled Travelers
               </div>
+              {/* Let host & guests adjust their nickname inside the room before start */}
+              <div className="flex items-center gap-2 mb-2.5">
+                <input
+                  id="lobby-room-nickname-input"
+                  type="text"
+                  maxLength={24}
+                  value={playerName}
+                  onChange={(e) => onPlayerNameChange(e.target.value)}
+                  placeholder="Your nickname"
+                  aria-label="Your nickname"
+                  className="flex-1 bg-[#faf5e8] border border-[#856b49] focus:border-[#8b261d] focus:outline-none px-2.5 py-1 text-xs text-[#23170e]"
+                />
+                <button
+                  id="lobby-room-randomize-name-button"
+                  type="button"
+                  onClick={onRandomizeName}
+                  title="Assign random explorer nickname"
+                  className="atlas-btn px-2.5 py-1 text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Dices className="w-3.5 h-3.5 text-[#8b261d]" />
+                  <span>Random</span>
+                </button>
+              </div>
               <div
                 id="lobby-room-players-list"
                 className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-44 overflow-y-auto pr-1"
@@ -420,6 +466,28 @@ export default function LobbyOverlay({
             </div>
           </div>
         )}
+        <div
+          id="lobby-atlas-status-bar"
+          className="mt-3 text-[11px] flex items-center justify-between text-[#574430] border-t border-[#856b49]/35 pt-2"
+        >
+          <span className="flex items-center gap-1.5">
+            <span
+              className={`w-2 h-2 rounded-full ${
+                worldReady ? "bg-[#2e5938]" : "bg-[#b8860b] animate-pulse"
+              }`}
+            />
+            <span>
+              {worldReady
+                ? "Local World Atlas cached & ready"
+                : "Downloading compressed World Atlas in background..."}
+            </span>
+          </span>
+          {room && (
+            <span className="text-[10px] font-mono text-[#1f4b66]">
+              Live Push Connected
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );

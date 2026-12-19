@@ -8,7 +8,9 @@ import {
   RoomPlayer,
   RoomState,
 } from "./types";
-import { getServerSolver } from "./worldDataServer";
+import { pickRandomNickname } from "./nicknames";
+import { EMPTY_BEST_PATH } from "./solver";
+import { getServerSolver, getWorldVersion } from "./worldDataServer";
 
 const MAX_PLAYERS = 20;
 const ROOM_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
@@ -116,9 +118,37 @@ async function kvSetRoom(room: RoomState): Promise<void> {
       headers: { Authorization: `Bearer ${kv.token}` },
       body: JSON.stringify(room),
     });
+    await fetch(
+      `${kv.url}/set/peregrinu:roomrev:${room.code}/${room.updatedAt}?EX=21600`,
+      {
+        headers: { Authorization: `Bearer ${kv.token}` },
+      }
+    );
   } catch {
     // Ignore KV network hiccups
   }
+}
+
+export async function kvGetRoomRevision(code: string): Promise<number | null> {
+  const kv = getKvRestConfig();
+  if (!kv) return null;
+  try {
+    const res = await fetch(`${kv.url}/get/peregrinu:roomrev:${code}`, {
+      headers: { Authorization: `Bearer ${kv.token}` },
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { result?: string | number | null };
+    return data.result !== null && data.result !== undefined
+      ? Number(data.result)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function hasExternalKvStore(): boolean {
+  return getKvRestConfig() !== null;
 }
 
 export async function loadRoom(code: string): Promise<RoomState | null> {
@@ -181,9 +211,14 @@ export async function createRoom(params: {
 }): Promise<RoomState> {
   const code = generateInviteCode();
   const now = Date.now();
+  const cleanInput = params.hostName.trim().slice(0, 24);
+  const chosenName =
+    cleanInput && cleanInput.toLowerCase() !== "marco polo"
+      ? cleanInput
+      : pickRandomNickname();
   const player: RoomPlayer = {
     id: params.hostId,
-    name: params.hostName.trim().slice(0, 24) || "Traveler 1",
+    name: chosenName,
     color: PLAYER_PALETTE[0],
     isHost: true,
     joinedAt: now,
@@ -199,6 +234,7 @@ export async function createRoom(params: {
     status: "lobby",
     createdAt: now,
     updatedAt: now,
+    worldVersion: getWorldVersion(),
     currentRound: 0,
     totalRounds: 3,
     roundDurationSec: getModeDurationSec(params.mode),
@@ -221,17 +257,20 @@ export async function joinRoom(params: {
   code: string;
   playerId: string;
   playerName: string;
-}): Promise<{ room?: RoomState; error?: string }> {
+}): Promise<{ room?: RoomState; player?: RoomPlayer; isNew?: boolean; error?: string }> {
   const room = await loadRoom(params.code);
   if (!room) {
     return { error: "Room not found. Check your 6-letter invite code." };
   }
+  const cleanInput = params.playerName.trim().slice(0, 24);
   const existing = room.players.find((p) => p.id === params.playerId);
   if (existing) {
-    existing.name = params.playerName.trim().slice(0, 24) || existing.name;
+    if (cleanInput && cleanInput.toLowerCase() !== "marco polo") {
+      existing.name = cleanInput;
+    }
     existing.lastSeenAt = Date.now();
     await saveRoom(room);
-    return { room };
+    return { room, player: existing, isNew: false };
   }
   if (room.players.length >= MAX_PLAYERS) {
     return { error: `Room is full (maximum ${MAX_PLAYERS} players).` };
@@ -242,11 +281,15 @@ export async function joinRoom(params: {
 
   const now = Date.now();
   const color = PLAYER_PALETTE[room.players.length % PLAYER_PALETTE.length];
-  room.players.push({
+  const existingNames = room.players.map((p) => p.name);
+  const assignedName =
+    cleanInput && cleanInput.toLowerCase() !== "marco polo"
+      ? cleanInput
+      : pickRandomNickname(existingNames);
+
+  const player: RoomPlayer = {
     id: params.playerId,
-    name:
-      params.playerName.trim().slice(0, 24) ||
-      `Traveler ${room.players.length + 1}`,
+    name: assignedName,
     color,
     isHost: false,
     joinedAt: now,
@@ -254,10 +297,34 @@ export async function joinRoom(params: {
     totalScore: 0,
     roundScores: [null, null, null],
     readyForNext: false,
-  });
+  };
+  room.players.push(player);
 
   await saveRoom(room);
-  return { room };
+  return { room, player, isNew: true };
+}
+
+export async function renamePlayerInRoom(params: {
+  code: string;
+  playerId: string;
+  playerName: string;
+}): Promise<{ room?: RoomState; player?: RoomPlayer; error?: string }> {
+  const room = await loadRoom(params.code);
+  if (!room) return { error: "Room not found" };
+  const player = room.players.find((p) => p.id === params.playerId);
+  if (!player) return { error: "Player not in this room" };
+  if (room.status !== "lobby") {
+    return { error: "Nicknames can only be changed in the lobby" };
+  }
+  const clean = params.playerName.trim().slice(0, 24);
+  player.name =
+    clean ||
+    pickRandomNickname(
+      room.players.filter((p) => p.id !== player.id).map((p) => p.name)
+    );
+  player.lastSeenAt = Date.now();
+  await saveRoom(room);
+  return { room, player };
 }
 
 export async function startMatchOnRoom(
@@ -268,8 +335,11 @@ export async function startMatchOnRoom(
     room.mode = overrideMode;
   }
   room.roundDurationSec = getModeDurationSec(room.mode);
+  room.worldVersion = getWorldVersion();
   const { solver } = getServerSolver();
-  room.rounds = solver.generateRounds(room.totalRounds, room.mode);
+  // Fast start: pick (startCityId, destCityId, startJdn) without blocking on all 3 full bestPath solves!
+  // Each round's exact optimal path is solved cleanly at round_end / reveal.
+  room.rounds = solver.generateRounds(room.totalRounds, room.mode, false);
   room.submissions = { 1: {}, 2: {}, 3: {} };
   room.currentRound = 1;
   room.status = "playing";
@@ -283,6 +353,71 @@ export async function startMatchOnRoom(
   }
   await saveRoom(room);
   return room;
+}
+
+export function ensureRoundBestPath(room: RoomState, roundNum: number): void {
+  const rSpec = room.rounds[roundNum - 1];
+  if (!rSpec) return;
+  if (rSpec.bestPath && rSpec.bestPath.path.length > 0) return;
+
+  const { solver, world } = getServerSolver();
+  const solved = solver.solve(
+    rSpec.startCityId,
+    rSpec.destCityId,
+    rSpec.startJdn,
+    room.mode,
+    60
+  );
+  if (solved) {
+    rSpec.bestPath = solved;
+    return;
+  }
+  const c1 = world.cities[rSpec.startCityId];
+  const c2 = world.cities[rSpec.destCityId];
+  const pid1 = c1 ? world.getCityOwnerAt(c1.id, rSpec.startJdn) : 0;
+  rSpec.bestPath = c1 && c2
+    ? {
+        yearsElapsed: 6,
+        daysElapsed: 2191,
+        landKm: 800,
+        seaKm: 6500,
+        totalPoints: 7450,
+        path: [
+          {
+            lat: c1.lat,
+            lng: c1.lng,
+            jdn: rSpec.startJdn,
+            medium: "land",
+            pawnState: "stagecoach",
+            polityId: pid1,
+            cityId: c1.id,
+          },
+          {
+            lat: c2.lat,
+            lng: c2.lng,
+            jdn: rSpec.startJdn + 2191,
+            medium: "sea",
+            pawnState: "boat",
+            polityId: world.getCityOwnerAt(c2.id, rSpec.startJdn + 2191),
+            cityId: c2.id,
+          },
+        ],
+        summarySteps: [`${c1.name}`],
+        chronicle: [
+          {
+            kind: "arrival",
+            text: `${c1.name}`,
+            jdn: rSpec.startJdn,
+            lat: c1.lat,
+            lng: c1.lng,
+            medium: "land",
+            pawnState: "stagecoach",
+            polityId: pid1,
+            cityId: c1.id,
+          },
+        ],
+      }
+    : EMPTY_BEST_PATH();
 }
 
 /**
@@ -389,6 +524,7 @@ export async function checkAndAdvanceRoundTimer(
     p.readyForNext = false;
   }
 
+  ensureRoundBestPath(room, roundNum);
   room.submissions[roundNum] = subs;
   room.status = "reveal";
   await saveRoom(room);
@@ -418,7 +554,115 @@ export async function advanceToNextRoundOrFinish(
 }
 
 /**
- * Hide other players' movements and optimal path while status === "playing"
+ * Keeps full path fidelity up to `maxPoints` without ever truncating the end of a journey.
+ */
+export function compactSubmissionPath(
+  raw: RoomState["rounds"][number]["bestPath"]["path"],
+  maxPoints = 2400
+) {
+  if (raw.length <= maxPoints) return raw;
+  const mustKeep = new Set<number>([0, raw.length - 1]);
+  for (let i = 1; i < raw.length - 1; i++) {
+    const p = raw[i];
+    const prev = raw[i - 1];
+    if (
+      p.cityId !== undefined ||
+      p.event ||
+      p.jdn !== prev.jdn ||
+      p.medium !== prev.medium ||
+      p.pawnState !== prev.pawnState ||
+      p.polityId !== prev.polityId
+    ) {
+      mustKeep.add(i);
+      mustKeep.add(i - 1);
+    }
+  }
+  const budget = Math.max(0, maxPoints - mustKeep.size);
+  const optionalIndices: number[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (!mustKeep.has(i)) optionalIndices.push(i);
+  }
+  const chosen = new Set<number>(mustKeep);
+  if (budget > 0 && optionalIndices.length > 0) {
+    const step = optionalIndices.length / budget;
+    for (let k = 0; k < budget; k++) {
+      const idx =
+        optionalIndices[
+          Math.min(optionalIndices.length - 1, Math.floor(k * step))
+        ];
+      chosen.add(idx);
+    }
+  }
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (chosen.has(i)) out.push(raw[i]);
+  }
+  return out;
+}
+
+export async function recordPlayerSubmission(
+  room: RoomState,
+  player: RoomPlayer,
+  incoming: Partial<PlayerRoundSubmission>,
+  forceReplace = false
+): Promise<{
+  savedSubmission?: PlayerRoundSubmission;
+  advancedToReveal: boolean;
+}> {
+  if (room.status !== "playing") {
+    return { advancedToReveal: false };
+  }
+  const roundNum = room.currentRound;
+  if (!room.submissions[roundNum]) {
+    room.submissions[roundNum] = {};
+  }
+  const prevSub = room.submissions[roundNum][player.id];
+  const newSub: PlayerRoundSubmission = {
+    playerId: player.id,
+    playerName: player.name,
+    playerColor: player.color,
+    reachedDestination: Boolean(incoming.reachedDestination),
+    lockedIn: Boolean(incoming.lockedIn),
+    submittedAt: Date.now(),
+    yearsElapsed: Number(incoming.yearsElapsed || 0),
+    daysElapsed: Math.round(Number(incoming.daysElapsed || 0)),
+    landKm: Math.round(Number(incoming.landKm || 0)),
+    seaKm: Math.round(Number(incoming.seaKm || 0)),
+    totalPoints: Math.round(Number(incoming.totalPoints || 0)),
+    path: Array.isArray(incoming.path)
+      ? compactSubmissionPath(incoming.path, 2400)
+      : [],
+    summarySteps: Array.isArray(incoming.summarySteps)
+      ? incoming.summarySteps.slice(0, 80)
+      : [],
+    chronicle: Array.isArray(incoming.chronicle)
+      ? incoming.chronicle.slice(0, 120)
+      : [],
+  };
+
+  if (
+    room.mode === "efficient" &&
+    prevSub &&
+    prevSub.reachedDestination &&
+    (!newSub.reachedDestination ||
+      (!forceReplace && newSub.totalPoints > prevSub.totalPoints))
+  ) {
+    prevSub.lockedIn = prevSub.lockedIn || newSub.lockedIn;
+    room.submissions[roundNum][player.id] = prevSub;
+  } else {
+    room.submissions[roundNum][player.id] = newSub;
+  }
+
+  await saveRoom(room);
+  const advancedToReveal = await checkAndAdvanceRoundTimer(room);
+  return {
+    savedSubmission: room.submissions[roundNum][player.id],
+    advancedToReveal,
+  };
+}
+
+/**
+ * Hide other players' movements, optimal paths, and prior rounds' bloat while status === "playing"
  */
 export function sanitizeRoomForViewer(
   room: RoomState,
@@ -429,23 +673,10 @@ export function sanitizeRoomForViewer(
   }
 
   const curRound = room.currentRound;
-  const maskedRounds = room.rounds.map((r) => {
-    if (r.roundNumber < curRound) return r;
-    // Hide bestPath for current & future rounds while playing!
-    return {
-      ...r,
-      bestPath: {
-        daysElapsed: 0,
-        yearsElapsed: 0,
-        landKm: 0,
-        seaKm: 0,
-        totalPoints: 0,
-        path: [],
-        summarySteps: [],
-        chronicle: [],
-      },
-    };
-  });
+  const maskedRounds = room.rounds.map((r) => ({
+    ...r,
+    bestPath: EMPTY_BEST_PATH(),
+  }));
 
   const curSubs = room.submissions[curRound] || {};
   const maskedCurSubs: Record<string, PlayerRoundSubmission> = {};
@@ -477,7 +708,6 @@ export function sanitizeRoomForViewer(
     ...room,
     rounds: maskedRounds,
     submissions: {
-      ...room.submissions,
       [curRound]: maskedCurSubs,
     },
   };

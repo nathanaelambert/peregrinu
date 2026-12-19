@@ -231,6 +231,7 @@ export interface RoomState {
   status: RoomStatus;
   createdAt: number;
   updatedAt: number;
+  worldVersion?: string;
   currentRound: number; // 1..3
   totalRounds: number; // 3
   roundDurationSec: number;
@@ -240,3 +241,45 @@ export interface RoomState {
   rounds: RoundSpec[];
   submissions: Record<number, Record<string, PlayerRoundSubmission>>;
 }
+
+export type RoomServerPushEvent =
+  | {
+      type: "room_snapshot";
+      room: RoomState;
+      serverNow: number;
+    }
+  | {
+      type: "player_joined" | "player_updated";
+      player: RoomPlayer;
+      players: RoomPlayer[];
+      updatedAt: number;
+      serverNow: number;
+    }
+  | {
+      type: "mode_changed";
+      mode: GameMode;
+      roundDurationSec: number;
+      updatedAt: number;
+      serverNow: number;
+    }
+  | {
+      type: "round_start" | "rematch";
+      room: RoomState;
+      serverNow: number;
+    }
+  | {
+      type: "player_locked";
+      roundNumber: number;
+      submission: PlayerRoundSubmission;
+      updatedAt: number;
+      serverNow: number;
+    }
+  | {
+      type: "round_end";
+      room: RoomState;
+      serverNow: number;
+    }
+  | {
+      type: "pong";
+      serverNow: number;
+    };
