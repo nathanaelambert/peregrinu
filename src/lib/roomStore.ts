@@ -399,64 +399,34 @@ export function ensureRoundBestPath(room: RoomState, roundNum: number): void {
   if (!rSpec) return;
   if (rSpec.bestPath && rSpec.bestPath.path.length > 0) return;
 
-  const { solver, world } = getServerSolver();
-  const solved = solver.solve(
-    rSpec.startCityId,
-    rSpec.destCityId,
-    rSpec.startJdn,
-    room.mode,
-    60
-  );
+  const { solver } = getServerSolver();
+  const solved =
+    solver.solve(
+      rSpec.startCityId,
+      rSpec.destCityId,
+      rSpec.startJdn,
+      room.mode,
+      60
+    ) ||
+    solver.solve(
+      rSpec.startCityId,
+      rSpec.destCityId,
+      rSpec.startJdn,
+      room.mode,
+      140
+    ) ||
+    solver.solve(
+      rSpec.startCityId,
+      rSpec.destCityId,
+      rSpec.startJdn,
+      room.mode,
+      250
+    );
   if (solved) {
     rSpec.bestPath = solved;
     return;
   }
-  const c1 = world.cities[rSpec.startCityId];
-  const c2 = world.cities[rSpec.destCityId];
-  const pid1 = c1 ? world.getCityOwnerAt(c1.id, rSpec.startJdn) : 0;
-  rSpec.bestPath = c1 && c2
-    ? {
-        yearsElapsed: 6,
-        daysElapsed: 2191,
-        landKm: 800,
-        seaKm: 6500,
-        totalPoints: 7450,
-        path: [
-          {
-            lat: c1.lat,
-            lng: c1.lng,
-            jdn: rSpec.startJdn,
-            medium: "land",
-            pawnState: "stagecoach",
-            polityId: pid1,
-            cityId: c1.id,
-          },
-          {
-            lat: c2.lat,
-            lng: c2.lng,
-            jdn: rSpec.startJdn + 2191,
-            medium: "sea",
-            pawnState: "boat",
-            polityId: world.getCityOwnerAt(c2.id, rSpec.startJdn + 2191),
-            cityId: c2.id,
-          },
-        ],
-        summarySteps: [`${c1.name}`],
-        chronicle: [
-          {
-            kind: "arrival",
-            text: `${c1.name}`,
-            jdn: rSpec.startJdn,
-            lat: c1.lat,
-            lng: c1.lng,
-            medium: "land",
-            pawnState: "stagecoach",
-            polityId: pid1,
-            cityId: c1.id,
-          },
-        ],
-      }
-    : EMPTY_BEST_PATH();
+  rSpec.bestPath = EMPTY_BEST_PATH();
 }
 
 /**

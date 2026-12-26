@@ -939,9 +939,9 @@ export class MaritimeRouter {
     }
 
     // If no direct straight LOS exists (e.g. narrow fjord/bay), attach nearest navigable
-    // ocean node(s) within 500 km with a detour penalty (never bridge across continents!)
+    // ocean node(s) within 350 km with a detour penalty (never bridge across continents!)
     if (results.length === 0) {
-      const fallbackPool = nearNodes.filter((x) => x.dKm <= 500);
+      const fallbackPool = nearNodes.filter((x) => x.dKm <= 350);
       for (let i = 0; i < Math.min(2, fallbackPool.length); i++) {
         const { snIdx, dKm } = fallbackPool[i];
         results.push({
@@ -1127,13 +1127,13 @@ export class MaritimeRouter {
       h &&
       h.length === 2 &&
       !this.world.isPointOnLand(h[1], h[0]) &&
-      haversineKm(port.lat, port.lng, h[0], h[1]) <= 60
+      haversineKm(port.lat, port.lng, h[0], h[1]) <= 15
     ) {
       pt = [h[0], h[1]];
     } else if (!this.world.isPointOnLand(port.lng, port.lat)) {
       pt = [port.lat, port.lng];
     } else {
-      for (const rKm of [3, 6, 10, 15, 22, 32, 44, 65]) {
+      for (const rKm of [1, 2, 4, 6, 10, 15, 22, 32, 45, 65]) {
         for (let a = 0; a < 36; a++) {
           const brg = (a * Math.PI * 2) / 36;
           const cand = stepLatLng(port.lat, port.lng, brg, rKm);

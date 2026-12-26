@@ -1398,18 +1398,14 @@ export default function PeregrinuGame() {
         : isSettlingSeg
           ? p1.jdn
           : Math.round(p0.jdn + (p1.jdn - p0.jdn) * segFrac);
-      const isOnLandNow =
-        wm && p1.medium === "sea"
-          ? wm.isPointOnLand(curLng, curLat) &&
-            wm.isPointInOpenCanal(curLng, curLat, curJdn) === null
-          : false;
-      const effectiveMedium: TravelMedium =
-        p1.medium === "sea" && !isOnLandNow ? "sea" : "land";
+      const effectiveMedium: TravelMedium = p1.medium === "sea" ? "sea" : "land";
       const curPawnState: PawnVisualState = isSettlingSeg
         ? "house"
-        : effectiveMedium === "sea"
-          ? "boat"
-          : "stagecoach";
+        : p1.pawnState
+          ? p1.pawnState
+          : effectiveMedium === "sea"
+            ? "boat"
+            : "stagecoach";
 
       const brg =
         segDistKm > 1.5

@@ -81,10 +81,378 @@ class MinHeap {
   }
 }
 
+function wrapLng(lng: number): number {
+  let x = lng;
+  while (x > 180) x -= 360;
+  while (x < -180) x += 360;
+  return x;
+}
+
 /**
- * Computes a smooth interior overland path between cities inside `polityId` at `jdn`
- * using shortest-path search over the static atomic region adjacency graph + Chaikin
- * smoothing strictly constrained to the authorized enclave regions!
+ * Checks whether the linear (antimeridian-wrapped) segment between (lat1,lng1) and (lat2,lng2)
+ * stays strictly on connected land owned by `polityId` at every `stepKm` km sample,
+ * without ever entering water, crossing a foreign border, or crossing an active canal cut.
+ */
+export function isLandSegmentValid(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+  world: WorldModel,
+  owners: Int16Array,
+  polityId: number,
+  canalCuts: Set<string>,
+  stepKm = 5
+): boolean {
+  let dLng = lng2 - lng1;
+  if (dLng > 180) dLng -= 360;
+  if (dLng < -180) dLng += 360;
+  const distKm = haversineKm(lat1, lng1, lat2, lng2);
+  const steps = Math.max(4, Math.ceil(distKm / stepKm));
+  let prevRid = -1;
+  for (let i = 0; i <= steps; i++) {
+    const f = i / steps;
+    const lat = lat1 + (lat2 - lat1) * f;
+    const lng = wrapLng(lng1 + dLng * f);
+    const rid = world.findRegionAt(lng, lat);
+    if (rid < 0 || owners[rid] !== polityId) {
+      // Allow exact endpoints if city coordinate sits slightly on a shoreline pixel
+      if (i === 0 || i === steps) continue;
+      return false;
+    }
+    if (prevRid >= 0 && rid !== prevRid && canalCuts.size > 0) {
+      const ck = prevRid < rid ? `${prevRid}:${rid}` : `${rid}:${prevRid}`;
+      if (canalCuts.has(ck)) return false;
+    }
+    prevRid = rid;
+  }
+  return true;
+}
+
+function stringPullLandCoords(
+  pts: [number, number][],
+  world: WorldModel,
+  owners: Int16Array,
+  polityId: number,
+  canalCuts: Set<string>
+): [number, number][] {
+  if (pts.length <= 2) return pts;
+  const out: [number, number][] = [pts[0]];
+  let i = 0;
+  while (i < pts.length - 1) {
+    let furthest = i + 1;
+    for (let j = pts.length - 1; j > i + 1; j--) {
+      if (
+        isLandSegmentValid(
+          pts[i][0],
+          pts[i][1],
+          pts[j][0],
+          pts[j][1],
+          world,
+          owners,
+          polityId,
+          canalCuts,
+          5
+        )
+      ) {
+        furthest = j;
+        break;
+      }
+    }
+    out.push(pts[furthest]);
+    i = furthest;
+  }
+  return out;
+}
+
+/**
+ * Strictly inside-country local A* grid router: navigates around concave foreign borders,
+ * enclaves (e.g. Lesotho), bays, and open canals without ever leaving `polityId` land.
+ * Returns `null` if no connected land path exists (e.g., separate islands of a MultiPolygon region).
+ */
+function routeLandStrictlyInsidePolity(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
+  world: WorldModel,
+  owners: Int16Array,
+  polityId: number,
+  canalCuts: Set<string>
+): [number, number][] | null {
+  if (
+    isLandSegmentValid(
+      lat1,
+      lng1,
+      lat2,
+      lng2,
+      world,
+      owners,
+      polityId,
+      canalCuts,
+      5
+    )
+  ) {
+    return [
+      [lat1, lng1],
+      [lat2, lng2],
+    ];
+  }
+
+  let dLngTotal = lng2 - lng1;
+  if (dLngTotal > 180) dLngTotal -= 360;
+  if (dLngTotal < -180) dLngTotal += 360;
+  const directKm = haversineKm(lat1, lng1, lat2, lng2);
+  const directDeg = Math.hypot(lat2 - lat1, dLngTotal);
+
+  const attemptResolutions =
+    directKm > 550 ? [0.24, 0.1] : [0.14, 0.06, 0.03];
+
+  for (const stepDeg of attemptResolutions) {
+    const padLat = Math.min(6.0, Math.max(1.5, directDeg * 0.55));
+    const padLng = Math.min(8.0, Math.max(2.0, directDeg * 0.65));
+    const minLat = Math.max(-84, Math.min(lat1, lat2) - padLat);
+    const maxLat = Math.min(84, Math.max(lat1, lat2) + padLat);
+    const minDx = Math.min(0, dLngTotal) - padLng;
+    const maxDx = Math.max(0, dLngTotal) + padLng;
+
+    const rows = Math.max(4, Math.ceil((maxLat - minLat) / stepDeg) + 1);
+    const cols = Math.max(4, Math.ceil((maxDx - minDx) / stepDeg) + 1);
+    const totalCells = rows * cols;
+    if (totalCells > 80000) continue;
+
+    const cellLat = (r: number) => minLat + r * stepDeg;
+    const cellLng = (c: number) => wrapLng(lng1 + minDx + c * stepDeg);
+    const toRow = (lat: number) =>
+      Math.max(0, Math.min(rows - 1, Math.round((lat - minLat) / stepDeg)));
+    const toCol = (dx: number) =>
+      Math.max(0, Math.min(cols - 1, Math.round((dx - minDx) / stepDeg)));
+
+    // -2 = unknown, -1 = blocked (water or foreign), >=0 = authorized regionId
+    const cellRid = new Int32Array(totalCells).fill(-2);
+    const getCellAuthRid = (r: number, c: number): number => {
+      const idx = r * cols + c;
+      const st = cellRid[idx];
+      if (st !== -2) return st;
+      const rid = world.findRegionAt(cellLng(c), cellLat(r));
+      const ok = rid >= 0 && owners[rid] === polityId ? rid : -1;
+      cellRid[idx] = ok;
+      return ok;
+    };
+
+    const findNearestAuthCell = (
+      exactLat: number,
+      exactLng: number,
+      baseR: number,
+      baseC: number
+    ): number => {
+      for (let rad = 0; rad <= 5; rad++) {
+        let bestIdx = -1;
+        let bestD2 = Infinity;
+        for (let dr = -rad; dr <= rad; dr++) {
+          for (let dc = -rad; dc <= rad; dc++) {
+            if (rad > 0 && Math.max(Math.abs(dr), Math.abs(dc)) !== rad) {
+              continue;
+            }
+            const nr = baseR + dr;
+            const nc = baseC + dc;
+            if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+            if (getCellAuthRid(nr, nc) < 0) continue;
+            if (
+              !isLandSegmentValid(
+                exactLat,
+                exactLng,
+                cellLat(nr),
+                cellLng(nc),
+                world,
+                owners,
+                polityId,
+                canalCuts,
+                4
+              )
+            ) {
+              continue;
+            }
+            const d2 = dr * dr + dc * dc;
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              bestIdx = nr * cols + nc;
+            }
+          }
+        }
+        if (bestIdx >= 0) return bestIdx;
+      }
+      return -1;
+    };
+
+    const startCell = findNearestAuthCell(lat1, lng1, toRow(lat1), toCol(0));
+    const goalCell = findNearestAuthCell(
+      lat2,
+      lng2,
+      toRow(lat2),
+      toCol(dLngTotal)
+    );
+    if (startCell < 0 || goalCell < 0) continue;
+
+    const gScore = new Float64Array(totalCells).fill(Infinity);
+    const parent = new Int32Array(totalCells).fill(-1);
+    const closed = new Uint8Array(totalCells);
+    const open = new MinHeap();
+
+    const goalR = (goalCell / cols) | 0;
+    const goalC = goalCell % cols;
+    const goalLat = cellLat(goalR);
+    const goalLng = cellLng(goalC);
+
+    gScore[startCell] = 0;
+    open.push(
+      startCell,
+      haversineKm(
+        cellLat((startCell / cols) | 0),
+        cellLng(startCell % cols),
+        goalLat,
+        goalLng
+      )
+    );
+
+    const dirs: [number, number][] = [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+      [-1, -1],
+      [-1, 1],
+      [1, -1],
+      [1, 1],
+    ];
+
+    let found = false;
+    let expanded = 0;
+    const maxExpansions = 2600;
+
+    while (open.size > 0 && expanded < maxExpansions) {
+      const cur = open.pop()!;
+      const u = cur.stateId;
+      if (closed[u]) continue;
+      closed[u] = 1;
+      expanded++;
+
+      if (u === goalCell) {
+        found = true;
+        break;
+      }
+
+      const ur = (u / cols) | 0;
+      const uc = u % cols;
+      const uRid = getCellAuthRid(ur, uc);
+      const uLat = cellLat(ur);
+      const uLng = cellLng(uc);
+      const baseG = gScore[u];
+
+      for (let d = 0; d < 8; d++) {
+        const dr = dirs[d][0];
+        const dc = dirs[d][1];
+        const nr = ur + dr;
+        const nc = uc + dc;
+        if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+        const v = nr * cols + nc;
+        if (closed[v]) continue;
+        const vRid = getCellAuthRid(nr, nc);
+        if (vRid < 0) continue;
+
+        // Prevent diagonal corner-cutting across foreign borders or water
+        if (dr !== 0 && dc !== 0) {
+          if (
+            getCellAuthRid(ur + dr, uc) < 0 ||
+            getCellAuthRid(ur, uc + dc) < 0
+          ) {
+            continue;
+          }
+        }
+
+        if (uRid !== vRid && canalCuts.size > 0) {
+          const ck = uRid < vRid ? `${uRid}:${vRid}` : `${vRid}:${uRid}`;
+          if (canalCuts.has(ck)) continue;
+        }
+
+        const vLat = cellLat(nr);
+        const vLng = cellLng(nc);
+        const midLat = (uLat + vLat) * 0.5;
+        let stepDLng = vLng - uLng;
+        if (stepDLng > 180) stepDLng -= 360;
+        if (stepDLng < -180) stepDLng += 360;
+        const midLng = wrapLng(uLng + stepDLng * 0.5);
+        const midRid = world.findRegionAt(midLng, midLat);
+        if (midRid < 0 || owners[midRid] !== polityId) continue;
+
+        const segKm = haversineKm(uLat, uLng, vLat, vLng);
+        const candG = baseG + segKm;
+        if (candG < gScore[v]) {
+          gScore[v] = candG;
+          parent[v] = u;
+          const h = haversineKm(vLat, vLng, goalLat, goalLng);
+          open.push(v, candG + h * 1.06);
+        }
+      }
+    }
+
+    if (!found) continue;
+
+    const raw: [number, number][] = [];
+    let cur = goalCell;
+    while (cur >= 0) {
+      raw.push([cellLat((cur / cols) | 0), cellLng(cur % cols)]);
+      cur = parent[cur];
+    }
+    raw.reverse();
+
+    const full: [number, number][] = [[lat1, lng1]];
+    for (let i = 0; i < raw.length; i++) {
+      const p = raw[i];
+      const prev = full[full.length - 1];
+      if (haversineKm(prev[0], prev[1], p[0], p[1]) > 0.8) {
+        full.push(p);
+      }
+    }
+    const last = full[full.length - 1];
+    if (haversineKm(last[0], last[1], lat2, lng2) > 0.4) {
+      full.push([lat2, lng2]);
+    } else {
+      full[full.length - 1] = [lat2, lng2];
+    }
+
+    let allOk = true;
+    for (let i = 0; i < full.length - 1; i++) {
+      if (
+        !isLandSegmentValid(
+          full[i][0],
+          full[i][1],
+          full[i + 1][0],
+          full[i + 1][1],
+          world,
+          owners,
+          polityId,
+          canalCuts,
+          5
+        )
+      ) {
+        allOk = false;
+        break;
+      }
+    }
+    if (!allOk) continue;
+
+    return stringPullLandCoords(full, world, owners, polityId, canalCuts);
+  }
+
+  return null;
+}
+
+/**
+ * Computes a strictly legal interior overland path between cities inside `polityId` at `jdn`.
+ * Every segment is verified every 5 km to remain strictly on land owned by `polityId`
+ * (never crossing water, foreign borders, or open canals). Returns `failedPair` if
+ * two cities cannot be connected legally overland (e.g. separate islands of a MultiPolygon region).
  */
 function computeSmoothRegionLandPath(
   world: WorldModel,
@@ -92,102 +460,232 @@ function computeSmoothRegionLandPath(
   jdn: number,
   polityId: number,
   mode: GameMode
-): { coords: [number, number][]; totalKm: number; totalPts: number } {
-  if (waypoints.length === 0) return { coords: [], totalKm: 0, totalPts: 0 };
+):
+  | { ok: true; coords: [number, number][]; totalKm: number; totalPts: number }
+  | { ok: false; failedPair: [number, number] } {
+  if (waypoints.length === 0) {
+    return { ok: true, coords: [], totalKm: 0, totalPts: 0 };
+  }
   if (waypoints.length === 1) {
-    return { coords: [[waypoints[0].lat, waypoints[0].lng]], totalKm: 0, totalPts: 0 };
+    return {
+      ok: true,
+      coords: [[waypoints[0].lat, waypoints[0].lng]],
+      totalKm: 0,
+      totalPts: 0,
+    };
   }
 
   const owners = world.getOwnersAtJdn(jdn);
   const canalCuts = world.getActiveCanalCutKeys(jdn);
-  const rawPts: [number, number][] = [[waypoints[0].lat, waypoints[0].lng]];
+  const verifiedPts: [number, number][] = [[waypoints[0].lat, waypoints[0].lng]];
+
+  const appendCoords = (seg: [number, number][]) => {
+    for (let i = 1; i < seg.length; i++) {
+      const prev = verifiedPts[verifiedPts.length - 1];
+      if (haversineKm(prev[0], prev[1], seg[i][0], seg[i][1]) > 0.4) {
+        verifiedPts.push(seg[i]);
+      }
+    }
+  };
 
   for (let wIdx = 0; wIdx < waypoints.length - 1; wIdx++) {
     const uCity = waypoints[wIdx];
     const vCity = waypoints[wIdx + 1];
-    const rStart = uCity.regionId;
-    const rGoal = vCity.regionId;
 
-    if (rStart === rGoal) {
-      rawPts.push([vCity.lat, vCity.lng]);
+    // Fast path: straight line already stays strictly inside polityId on land
+    if (
+      isLandSegmentValid(
+        uCity.lat,
+        uCity.lng,
+        vCity.lat,
+        vCity.lng,
+        world,
+        owners,
+        polityId,
+        canalCuts,
+        5
+      )
+    ) {
+      appendCoords([
+        [uCity.lat, uCity.lng],
+        [vCity.lat, vCity.lng],
+      ]);
       continue;
     }
 
-    // Dijkstra over region adjacency graph restricted to `polityId`
-    const dist = new Map<number, number>();
-    const prev = new Map<number, number>();
-    const heap = new MinHeap();
-    dist.set(rStart, 0);
-    heap.push(rStart, 0);
-    let found = false;
+    // Build region-adjacency skeleton between uCity and vCity inside polityId
+    const rStart = uCity.regionId;
+    const rGoal = vCity.regionId;
+    const skelPts: [number, number][] = [[uCity.lat, uCity.lng]];
 
-    while (heap.size > 0) {
-      const item = heap.pop()!;
-      const u = item.stateId;
-      const d = item.cost;
-      if (d > (dist.get(u) ?? Infinity)) continue;
-      if (u === rGoal) {
-        found = true;
-        break;
+    if (rStart !== rGoal) {
+      const dist = new Map<number, number>();
+      const prev = new Map<number, number>();
+      const heap = new MinHeap();
+      dist.set(rStart, 0);
+      heap.push(rStart, 0);
+      let found = false;
+
+      while (heap.size > 0) {
+        const item = heap.pop()!;
+        const u = item.stateId;
+        const d = item.cost;
+        if (d > (dist.get(u) ?? Infinity)) continue;
+        if (u === rGoal) {
+          found = true;
+          break;
+        }
+        const nbrs = world.adjacencies.get(u);
+        if (!nbrs) continue;
+        for (let i = 0; i < nbrs.length; i++) {
+          const nb = nbrs[i];
+          if (owners[nb.to] !== polityId) continue;
+          const cutKey = u < nb.to ? `${u}:${nb.to}` : `${nb.to}:${u}`;
+          if (canalCuts.has(cutKey)) continue;
+          const rMeta = world.regions[nb.to];
+          const mult = mode === "adventurer" ? rMeta.terrain : 1.0;
+          const nd = d + nb.distKm * mult;
+          if (nd < (dist.get(nb.to) ?? Infinity)) {
+            dist.set(nb.to, nd);
+            prev.set(nb.to, u);
+            heap.push(nb.to, nd);
+          }
+        }
       }
-      const nbrs = world.adjacencies.get(u);
-      if (!nbrs) continue;
-      for (let i = 0; i < nbrs.length; i++) {
-        const nb = nbrs[i];
-        if (owners[nb.to] !== polityId) continue;
-        const cutKey = u < nb.to ? `${u}:${nb.to}` : `${nb.to}:${u}`;
-        if (canalCuts.has(cutKey)) continue;
-        const rMeta = world.regions[nb.to];
-        const mult = mode === "adventurer" ? rMeta.terrain : 1.0;
-        const nd = d + nb.distKm * mult;
-        if (nd < (dist.get(nb.to) ?? Infinity)) {
-          dist.set(nb.to, nd);
-          prev.set(nb.to, u);
-          heap.push(nb.to, nd);
+
+      if (found) {
+        const chain: number[] = [];
+        let cur: number | undefined = rGoal;
+        while (cur !== undefined && cur !== rStart) {
+          chain.push(cur);
+          cur = prev.get(cur);
+        }
+        chain.reverse();
+        for (let k = 0; k < chain.length - 1; k++) {
+          const reg = world.regions[chain[k]];
+          if (reg) {
+            const lRid = world.findRegionAt(reg.label[0], reg.label[1]);
+            if (lRid >= 0 && owners[lRid] === polityId) {
+              skelPts.push([reg.label[1], reg.label[0]]);
+            }
+          }
         }
       }
     }
+    skelPts.push([vCity.lat, vCity.lng]);
 
-    if (found) {
-      const chain: number[] = [];
-      let cur: number | undefined = rGoal;
-      while (cur !== undefined && cur !== rStart) {
-        chain.push(cur);
-        cur = prev.get(cur);
+    // Repair every segment along the skeleton strictly inside polityId land
+    let legVerified: [number, number][] | null = [skelPts[0]];
+    for (let s = 0; s < skelPts.length - 1; s++) {
+      const a = legVerified[legVerified.length - 1];
+      const b = skelPts[s + 1];
+      const sub = routeLandStrictlyInsidePolity(
+        a[0],
+        a[1],
+        b[0],
+        b[1],
+        world,
+        owners,
+        polityId,
+        canalCuts
+      );
+      if (!sub) {
+        legVerified = null;
+        break;
       }
-      chain.reverse();
-      // Emit intermediate region representative points (skipping goal, emit exact vCity instead)
-      for (let k = 0; k < chain.length - 1; k++) {
-        const reg = world.regions[chain[k]];
-        if (reg) rawPts.push([reg.label[1], reg.label[0]]);
+      for (let k = 1; k < sub.length; k++) {
+        legVerified.push(sub[k]);
       }
     }
-    rawPts.push([vCity.lat, vCity.lng]);
+
+    // Fallback: try direct A* between uCity and vCity (in case an intermediate region centroid sat on an island)
+    if (!legVerified) {
+      legVerified = routeLandStrictlyInsidePolity(
+        uCity.lat,
+        uCity.lng,
+        vCity.lat,
+        vCity.lng,
+        world,
+        owners,
+        polityId,
+        canalCuts
+      );
+    }
+
+    if (!legVerified || legVerified.length < 2) {
+      return { ok: false, failedPair: [uCity.id, vCity.id] };
+    }
+
+    appendCoords(legVerified);
   }
 
-  // Gentle Chaikin smoothing keeping every smoothed point strictly inside `polityId`
-  let pts = rawPts;
+  // Land-safe string-pulling & corner smoothing (every single sub-segment stays strictly inside polityId!)
+  let pts = stringPullLandCoords(
+    verifiedPts,
+    world,
+    owners,
+    polityId,
+    canalCuts
+  );
   for (let pass = 0; pass < 2; pass++) {
     if (pts.length <= 2) break;
     const next: [number, number][] = [pts[0]];
-    for (let i = 0; i < pts.length - 1; i++) {
-      const [lat1, lng1] = pts[i];
-      const [lat2, lng2] = pts[i + 1];
-      const qLat = lat1 * 0.75 + lat2 * 0.25;
-      const qLng = lng1 * 0.75 + lng2 * 0.25;
-      const rLat = lat1 * 0.25 + lat2 * 0.75;
-      const rLng = lng1 * 0.25 + lng2 * 0.75;
-      const qRid = world.findRegionAt(qLng, qLat);
-      if (qRid >= 0 && owners[qRid] === polityId) {
-        next.push([qLat, qLng]);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const prev = next[next.length - 1];
+      const cur = pts[i];
+      const after = pts[i + 1];
+
+      let dLng1 = cur[1] - prev[1];
+      if (dLng1 > 180) dLng1 -= 360;
+      if (dLng1 < -180) dLng1 += 360;
+      let dLng2 = after[1] - cur[1];
+      if (dLng2 > 180) dLng2 -= 360;
+      if (dLng2 < -180) dLng2 += 360;
+
+      const qLat = prev[0] + (cur[0] - prev[0]) * 0.78;
+      const qLng = wrapLng(prev[1] + dLng1 * 0.78);
+      const rLat = cur[0] + (after[0] - cur[0]) * 0.22;
+      const rLng = wrapLng(cur[1] + dLng2 * 0.22);
+
+      const canRound =
+        isLandSegmentValid(
+          prev[0],
+          prev[1],
+          qLat,
+          qLng,
+          world,
+          owners,
+          polityId,
+          canalCuts,
+          5
+        ) &&
+        isLandSegmentValid(
+          qLat,
+          qLng,
+          rLat,
+          rLng,
+          world,
+          owners,
+          polityId,
+          canalCuts,
+          5
+        ) &&
+        isLandSegmentValid(
+          rLat,
+          rLng,
+          after[0],
+          after[1],
+          world,
+          owners,
+          polityId,
+          canalCuts,
+          5
+        );
+
+      if (canRound) {
+        next.push([qLat, qLng], [rLat, rLng]);
       } else {
-        next.push([lat1, lng1]);
-      }
-      const rRid = world.findRegionAt(rLng, rLat);
-      if (rRid >= 0 && owners[rRid] === polityId) {
-        next.push([rLat, rLng]);
-      } else {
-        next.push([lat2, lng2]);
+        next.push(cur);
       }
     }
     next.push(pts[pts.length - 1]);
@@ -202,13 +700,18 @@ function computeSmoothRegionLandPath(
     const segKm = haversineKm(lat1, lng1, lat2, lng2);
     const mult =
       mode === "adventurer"
-        ? landPointsPerKm(mode, (lat1 + lat2) * 0.5, (lng1 + lng2) * 0.5, world.terrainGrid)
+        ? landPointsPerKm(
+            mode,
+            (lat1 + lat2) * 0.5,
+            (lng1 + lng2) * 0.5,
+            world.terrainGrid
+          )
         : 1.0;
     totalKm += segKm;
     totalPts += segKm * mult;
   }
 
-  return { coords: pts, totalKm, totalPts };
+  return { ok: true, coords: pts, totalKm, totalPts };
 }
 
 export function EMPTY_BEST_PATH(): RoundSpec["bestPath"] {
@@ -230,6 +733,8 @@ export class SpaceTimeSolver {
   private allEventJdns: number[];
   private spatialLandCandidates: { to: number; distKm: number }[][];
   private enclaveCompCache = new Map<number, Int32Array>();
+  /** Persistent cache of city pairs proven overland-disconnected (e.g. separate islands in same MultiPolygon region) */
+  private knownImpossibleLandPairs = new Set<number>();
 
   constructor(world: WorldModel, seaRouter?: MaritimeRouter) {
     this.world = world;
@@ -309,7 +814,8 @@ export class SpaceTimeSolver {
     mode: GameMode,
     maxYearsHorizon = 80,
     blockedSeaPairs?: Set<number>,
-    retryDepth = 0
+    retryDepth = 0,
+    blockedLandPairs?: Set<number>
   ): RoundSpec["bestPath"] | null {
     const cities = this.world.cities;
     const nCities = cities.length;
@@ -416,6 +922,14 @@ export class SpaceTimeSolver {
       for (let i = 0; i < landCands.length; i++) {
         const edge = landCands[i];
         const vCity = cities[edge.to];
+        const lKey =
+          uId < edge.to ? uId * 8192 + edge.to : edge.to * 8192 + uId;
+        if (
+          this.knownImpossibleLandPairs.has(lKey) ||
+          (blockedLandPairs && blockedLandPairs.has(lKey))
+        ) {
+          continue;
+        }
         if (owners[vCity.regionId] === uPid && comps[vCity.regionId] === uComp) {
           const landKm = edge.distKm * 1.15;
           const mult =
@@ -592,6 +1106,32 @@ export class SpaceTimeSolver {
           pid,
           mode
         );
+        if (!smoothLand.ok) {
+          // Ban disconnected overland pair (e.g. separate islands in same MultiPolygon region) and re-solve!
+          const [aId, bId] = smoothLand.failedPair;
+          const lKey = aId < bId ? aId * 8192 + bId : bId * 8192 + aId;
+          if (
+            this.world.cities[aId]?.regionId === this.world.cities[bId]?.regionId
+          ) {
+            // Two cities in the SAME MultiPolygon region that cannot be connected on land are permanently separated by water!
+            this.knownImpossibleLandPairs.add(lKey);
+          }
+          if (retryDepth < 8) {
+            const nextBlockedLand = new Set<number>(blockedLandPairs);
+            nextBlockedLand.add(lKey);
+            return this.solve(
+              startCityId,
+              destCityId,
+              startJdn,
+              mode,
+              maxYearsHorizon,
+              blockedSeaPairs,
+              retryDepth + 1,
+              nextBlockedLand
+            );
+          }
+          return null;
+        }
         landKm += smoothLand.totalKm;
         exactTotalPts += smoothLand.totalPts;
 
@@ -632,7 +1172,7 @@ export class SpaceTimeSolver {
         const route = this.seaRouter.computeRoute(uCity, vCity, mode, step.jdn);
         if (!route || route.coords.length < 2) {
           // Never allow a cheating land-crossing fallback sea leg: ban this port pair and re-solve!
-          if (retryDepth < 4) {
+          if (retryDepth < 10) {
             const nextBlocked = new Set<number>(blockedSeaPairs);
             const pairKey =
               uCity.id < vCity.id
@@ -646,7 +1186,8 @@ export class SpaceTimeSolver {
               mode,
               maxYearsHorizon,
               nextBlocked,
-              retryDepth + 1
+              retryDepth + 1,
+              blockedLandPairs
             );
           }
           return null;
@@ -656,6 +1197,8 @@ export class SpaceTimeSolver {
         seaKm += legKm;
         exactTotalPts += legPts;
 
+        // Mode switch to boat happens strictly AT port city uCity -> harbor water -> ... -> harbor water -> port city vCity!
+        // Never emit a stagecoach point over water!
         const arrivalText = `${getCityDisplayName(vCity, step.jdn)}, ${pName}`;
         {
           const [hALat, hALng] = route.coords[0];
@@ -663,20 +1206,21 @@ export class SpaceTimeSolver {
           const startTransferKm = haversineKm(uCity.lat, uCity.lng, hALat, hALng);
           const endTransferKm = haversineKm(hBLat, hBLng, vCity.lat, vCity.lng);
 
-          if (startTransferKm > 2) {
+          if (startTransferKm > 0.5) {
             path.push({
               lat: Number(hALat.toFixed(4)),
               lng: Number(hALng.toFixed(4)),
               jdn: step.jdn,
-              medium: "land",
-              pawnState: "stagecoach",
+              medium: "sea",
+              pawnState: "boat",
               polityId: this.world.getCityOwnerAt(uCity.id, step.jdn),
+              cityId: uCity.id,
             });
           }
           for (let c = 1; c < route.coords.length; c++) {
             const [lat, lng] = route.coords[c];
             const isLastWater = c === route.coords.length - 1;
-            const finishesAtHarbor = isLastWater && endTransferKm <= 2;
+            const finishesAtHarbor = isLastWater && endTransferKm <= 0.5;
             path.push({
               lat: Number(lat.toFixed(4)),
               lng: Number(lng.toFixed(4)),
@@ -688,13 +1232,13 @@ export class SpaceTimeSolver {
               event: finishesAtHarbor ? arrivalText : undefined,
             });
           }
-          if (endTransferKm > 2) {
+          if (endTransferKm > 0.5) {
             path.push({
               lat: Number(vCity.lat.toFixed(4)),
               lng: Number(vCity.lng.toFixed(4)),
               jdn: step.jdn,
-              medium: "land",
-              pawnState: "stagecoach",
+              medium: "sea",
+              pawnState: "boat",
               polityId: pid,
               cityId: vCity.id,
               event: arrivalText,
@@ -831,45 +1375,9 @@ export class SpaceTimeSolver {
         usedCityIds.add(c2.id);
         const pid1 = this.world.getCityOwnerAt(c1.id, fbJdn);
         const best = solveBestPathsImmediately
-          ? this.solve(c1.id, c2.id, fbJdn, mode, 60) || {
-              yearsElapsed: 6,
-              daysElapsed: 2191,
-              landKm: 800,
-              seaKm: 6500,
-              totalPoints: 7450,
-              path: [
-                {
-                  lat: c1.lat,
-                  lng: c1.lng,
-                  jdn: fbJdn,
-                  medium: "land",
-                  polityId: pid1,
-                  cityId: c1.id,
-                },
-                {
-                  lat: c2.lat,
-                  lng: c2.lng,
-                  jdn: fbJdn + 2191,
-                  medium: "sea",
-                  polityId: this.world.getCityOwnerAt(c2.id, fbJdn + 2191),
-                  cityId: c2.id,
-                },
-              ],
-              summarySteps: [`${c1.name}, ${this.world.polities[pid1]?.name || ""}`],
-              chronicle: [
-                {
-                  kind: "arrival",
-                  text: `${c1.name}, ${this.world.polities[pid1]?.name || ""}`,
-                  jdn: fbJdn,
-                  lat: c1.lat,
-                  lng: c1.lng,
-                  medium: "land",
-                  pawnState: "stagecoach",
-                  polityId: pid1,
-                  cityId: c1.id,
-                },
-              ],
-            }
+          ? this.solve(c1.id, c2.id, fbJdn, mode, 120) ||
+            this.solve(c1.id, c2.id, fbJdn, mode, 240) ||
+            EMPTY_BEST_PATH()
           : EMPTY_BEST_PATH();
         chosen = {
           roundNumber: r + 1,
@@ -989,6 +1497,9 @@ export class SpaceTimeSolver {
       const landCands = this.spatialLandCandidates[uId];
       for (let i = 0; i < landCands.length; i++) {
         const edge = landCands[i];
+        const lKey =
+          uId < edge.to ? uId * 8192 + edge.to : edge.to * 8192 + uId;
+        if (this.knownImpossibleLandPairs.has(lKey)) continue;
         const vCity = cities[edge.to];
         if (owners[vCity.regionId] === uPid && comps[vCity.regionId] === uComp) {
           const pts = edge.distKm * 1.15;
