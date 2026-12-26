@@ -29,5 +29,4 @@ npm run build:data
 ```
 
 ## Deploying to Vercel (Hobby Account)
-1. Push this repository to GitHub/GitLab/Bitbucket and import it into [Vercel](https://vercel.com), or run `npx vercel`.
-2. Zero environment variables are required out of the box (API routes are pinned to `iad1` Fluid Compute). Optionally, attach a free Upstash/Vercel KV store (`KV_REST_API_URL` and `KV_REST_API_TOKEN`) for multi-instance persistence.
+1. Run Hook `curl -X POST https://api.vercel.com/v1/integrations/deploy/prj_oCLRh8fuMsBTfULJxs4yjIrF1KqY/M6wzOAFfup`

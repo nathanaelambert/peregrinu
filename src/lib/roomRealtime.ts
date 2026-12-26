@@ -2,6 +2,7 @@ import type { WebSocket } from "ws";
 import {
   advanceToNextRoundOrFinish,
   checkAndAdvanceRoundTimer,
+  forceEndRoundOnRoom,
   hasExternalKvStore,
   kvGetRoomRevision,
   loadRoom,
@@ -10,6 +11,7 @@ import {
   sanitizeRoomForViewer,
   saveRoom,
   startMatchOnRoom,
+  withRoomLock,
 } from "./roomStore";
 import {
   GameMode,
@@ -77,14 +79,16 @@ function scheduleRoomExpiryTimer(room: RoomState, hub: RoomHub) {
   hub.expiryTimer = setTimeout(async () => {
     hub.expiryTimer = null;
     try {
-      const latest = await loadRoom(room.code);
-      if (!latest) return;
-      const ended = await checkAndAdvanceRoundTimer(latest);
-      if (ended) {
-        broadcastRoomSnapshot(latest, "round_end");
-      } else if (latest.status === "playing" && latest.roundEndsAt) {
-        scheduleRoomExpiryTimer(latest, hub);
-      }
+      await withRoomLock(room.code, async () => {
+        const latest = await loadRoom(room.code);
+        if (!latest) return;
+        const ended = await checkAndAdvanceRoundTimer(latest);
+        if (ended) {
+          broadcastRoomSnapshot(latest, "round_end");
+        } else if (latest.status === "playing" && latest.roundEndsAt) {
+          scheduleRoomExpiryTimer(latest, hub);
+        }
+      });
     } catch {
       // Ignore transient timer failure
     }
@@ -116,6 +120,24 @@ function ensureKvWatcher(code: string, hub: RoomHub) {
               ? "round_start"
               : "room_snapshot";
         broadcastRoomSnapshot(latest, type);
+      }
+    } else {
+      // Also check whether an active round timer has expired across instances
+      const latest = await loadRoom(clean);
+      if (
+        latest &&
+        latest.status === "playing" &&
+        latest.roundEndsAt !== null &&
+        Date.now() >= latest.roundEndsAt
+      ) {
+        await withRoomLock(clean, async () => {
+          const fresh = await loadRoom(clean);
+          if (!fresh) return;
+          const ended = await checkAndAdvanceRoundTimer(fresh);
+          if (ended) {
+            broadcastRoomSnapshot(fresh, "round_end");
+          }
+        });
       }
     }
   }, 600);
@@ -256,77 +278,117 @@ async function handleSocketClientMessage(
     return;
   }
 
-  const room = await loadRoom(code);
-  if (!room) return;
-  const player = room.players.find((p) => p.id === playerId);
-  if (!player) return;
-  player.lastSeenAt = Date.now();
+  await withRoomLock(code, async () => {
+    const room = await loadRoom(code);
+    if (!room) return;
+    const player = room.players.find((p) => p.id === playerId);
+    if (!player) return;
+    player.lastSeenAt = Date.now();
 
-  if (type === "rename") {
-    const res = await renamePlayerInRoom({
-      code,
-      playerId,
-      playerName: String(msg.playerName || ""),
-    });
-    if (res.room && res.player) {
-      broadcastPlayerEvent(res.room, "player_updated", res.player);
-    }
-  } else if (type === "set_mode") {
-    if (!player.isHost || room.status !== "lobby") return;
-    if (["efficient", "quick", "adventurer"].includes(String(msg.mode))) {
-      room.mode = msg.mode as GameMode;
-      room.roundDurationSec = room.mode === "efficient" ? 300 : 120;
-      await saveRoom(room);
-      broadcastModeChanged(room);
-    }
-  } else if (type === "start") {
-    if (!player.isHost) return;
-    const mode = ["efficient", "quick", "adventurer"].includes(String(msg.mode))
-      ? (msg.mode as GameMode)
-      : room.mode;
-    await startMatchOnRoom(room, mode);
-    broadcastRoomSnapshot(room, "round_start");
-  } else if (type === "submit") {
-    const endedByTimer = await checkAndAdvanceRoundTimer(room);
-    if (endedByTimer) {
-      broadcastRoomSnapshot(room, "round_end");
-      return;
-    }
-    const res = await recordPlayerSubmission(
-      room,
-      player,
-      (msg.submission as Partial<PlayerRoundSubmission>) || {},
-      Boolean(msg.forceReplace)
-    );
-    if (res.advancedToReveal) {
-      broadcastRoomSnapshot(room, "round_end");
-    } else if (res.savedSubmission && res.savedSubmission.lockedIn) {
-      broadcastPlayerLocked(room, res.savedSubmission);
-    }
-  } else if (type === "next_round") {
-    if (room.status === "reveal") {
-      player.readyForNext = true;
-      const allReady = room.players.every((p) => p.readyForNext);
-      if (player.isHost || allReady) {
-        await advanceToNextRoundOrFinish(room);
-        if ((room.status as string) === "playing") {
-          broadcastRoomSnapshot(room, "round_start");
-        } else {
-          broadcastRoomSnapshot(room, "round_end");
-        }
-      } else {
-        await saveRoom(room);
-        broadcastPlayerEvent(room, "player_updated", player);
+    if (type === "rename") {
+      const res = await renamePlayerInRoom({
+        code,
+        playerId,
+        playerName: String(msg.playerName || ""),
+      });
+      if (res.room && res.player) {
+        broadcastPlayerEvent(res.room, "player_updated", res.player);
       }
+    } else if (type === "set_mode") {
+      if (!player.isHost || room.status !== "lobby") return;
+      if (["efficient", "quick", "adventurer"].includes(String(msg.mode))) {
+        room.mode = msg.mode as GameMode;
+        room.roundDurationSec = room.mode === "efficient" ? 300 : 120;
+        await saveRoom(room);
+        broadcastModeChanged(room);
+      }
+    } else if (type === "start") {
+      if (!player.isHost) return;
+      const mode = ["efficient", "quick", "adventurer"].includes(String(msg.mode))
+        ? (msg.mode as GameMode)
+        : room.mode;
+      await startMatchOnRoom(room, mode);
+      broadcastRoomSnapshot(room, "round_start");
+    } else if (type === "end_round") {
+      if (!player.isHost || room.status !== "playing") return;
+      const ended = await forceEndRoundOnRoom(
+        room,
+        player,
+        msg.submission as Partial<PlayerRoundSubmission> | undefined,
+        Boolean(msg.forceReplace)
+      );
+      if (ended) {
+        broadcastRoomSnapshot(room, "round_end");
+      }
+    } else if (type === "check_timer") {
+      if (room.status !== "playing") {
+        sendEventToSubscriber(sub, {
+          type:
+            room.status === "reveal" || room.status === "finished"
+              ? "round_end"
+              : "room_snapshot",
+          room: sanitizeRoomForViewer(room, playerId),
+          serverNow: Date.now(),
+        });
+        return;
+      }
+      const endedByTimer = await checkAndAdvanceRoundTimer(room);
+      if (endedByTimer) {
+        broadcastRoomSnapshot(room, "round_end");
+      }
+    } else if (type === "submit") {
+      if (room.status !== "playing") {
+        sendEventToSubscriber(sub, {
+          type:
+            room.status === "reveal" || room.status === "finished"
+              ? "round_end"
+              : "room_snapshot",
+          room: sanitizeRoomForViewer(room, playerId),
+          serverNow: Date.now(),
+        });
+        return;
+      }
+      const endedByTimer = await checkAndAdvanceRoundTimer(room);
+      if (endedByTimer) {
+        broadcastRoomSnapshot(room, "round_end");
+        return;
+      }
+      const res = await recordPlayerSubmission(
+        room,
+        player,
+        (msg.submission as Partial<PlayerRoundSubmission>) || {},
+        Boolean(msg.forceReplace)
+      );
+      if (res.advancedToReveal) {
+        broadcastRoomSnapshot(room, "round_end");
+      } else if (res.savedSubmission && res.savedSubmission.lockedIn) {
+        broadcastPlayerLocked(room, res.savedSubmission);
+      }
+    } else if (type === "next_round") {
+      if (room.status === "reveal") {
+        player.readyForNext = true;
+        const allReady = room.players.every((p) => p.readyForNext);
+        if (player.isHost || allReady) {
+          await advanceToNextRoundOrFinish(room);
+          if ((room.status as string) === "playing") {
+            broadcastRoomSnapshot(room, "round_start");
+          } else {
+            broadcastRoomSnapshot(room, "round_end");
+          }
+        } else {
+          await saveRoom(room);
+          broadcastPlayerEvent(room, "player_updated", player);
+        }
+      }
+    } else if (type === "rematch") {
+      if (!player.isHost) return;
+      const mode = ["efficient", "quick", "adventurer"].includes(String(msg.mode))
+        ? (msg.mode as GameMode)
+        : room.mode;
+      await startMatchOnRoom(room, mode);
+      broadcastRoomSnapshot(room, "rematch");
     }
-  } else if (type === "rematch") {
-    if (!player.isHost) return;
-    const mode = ["efficient", "quick", "adventurer"].includes(String(msg.mode))
-      ? (msg.mode as GameMode)
-      : room.mode;
-    await startMatchOnRoom(room, mode);
-    broadcastRoomSnapshot(room, "rematch");
-  }
+  });
 }
 
 export function attachRoomSubscriber(

@@ -254,7 +254,7 @@ export default function PeregrinuGame() {
   const [replayRunSeq, setReplayRunSeq] = useState<number>(0);
   const [replayingPathId, setReplayingPathId] = useState<string | null>("best");
   const [replayingPathLabel, setReplayingPathLabel] = useState<string>(
-    "Optimal Historical Route"
+    "Reference Route"
   );
   const [replayingPathColor, setReplayingPathColor] =
     useState<string>("#b8860b");
@@ -477,7 +477,10 @@ export default function PeregrinuGame() {
 
   const submitProgressToServer = useCallback(
     async (
-      override: Partial<PlayerRoundSubmission> & { forceReplace?: boolean } = {}
+      override: Partial<PlayerRoundSubmission> & {
+        forceReplace?: boolean;
+        endRound?: boolean;
+      } = {}
     ) => {
       if (!room || room.status !== "playing" || !playerId) return;
       const ph = physicsRef.current;
@@ -495,8 +498,15 @@ export default function PeregrinuGame() {
         summarySteps: override.summarySteps ?? ph.summarySteps,
         chronicle: override.chronicle ?? ph.chronicle,
       };
+      const isCriticalTransition = Boolean(
+        override.endRound || override.lockedIn || override.reachedDestination
+      );
       try {
-        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        if (
+          !isCriticalTransition &&
+          wsRef.current &&
+          wsRef.current.readyState === WebSocket.OPEN
+        ) {
           wsRef.current.send(
             JSON.stringify({
               type: "submit",
@@ -510,7 +520,7 @@ export default function PeregrinuGame() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action: "submit",
+            action: override.endRound ? "end_round" : "submit",
             playerId,
             submission: payload,
             forceReplace: Boolean(override.forceReplace),
@@ -683,6 +693,11 @@ export default function PeregrinuGame() {
       if ("serverNow" in ev && typeof ev.serverNow === "number") {
         setServerClockOffsetMs(ev.serverNow - Date.now());
       }
+      if (ev.type === "rematch") {
+        initializedRoundKeyRef.current = "";
+        revealTriggeredKeyRef.current = "";
+        pushedBeforeExpiryRef.current = "";
+      }
       if (
         ev.type === "room_snapshot" ||
         ev.type === "round_start" ||
@@ -817,30 +832,91 @@ export default function PeregrinuGame() {
     };
   }, [room?.code, playerId]);
 
-  // Countdown timer
+  // Countdown timer + authoritative expiry trigger when timer hits 00:00
   const pushedBeforeExpiryRef = useRef<string>("");
+  const lastExpiryCheckAtRef = useRef<number>(0);
   useEffect(() => {
     if (!room || room.status !== "playing" || !room.roundEndsAt) return;
+    const roomCode = room.code;
+    const roundNum = room.currentRound;
+    const roundEndsAt = room.roundEndsAt;
+
     const timer = setInterval(() => {
       const nowServer = Date.now() + serverClockOffsetMs;
-      const sec = Math.max(
-        0,
-        Math.ceil((room.roundEndsAt! - nowServer) / 1000)
-      );
+      const sec = Math.max(0, Math.ceil((roundEndsAt - nowServer) / 1000));
       setRemainingSec(sec);
 
-      const expKey = `${room.code}:${room.currentRound}`;
+      const expKey = `${roomCode}:${roundNum}`;
       if (sec <= 2 && pushedBeforeExpiryRef.current !== expKey) {
         pushedBeforeExpiryRef.current = expKey;
         syncPhysicsToReact();
-        submitProgressToServer();
+        void submitProgressToServer();
+      }
+
+      // Actively trigger server round finalization once timer reaches 00:00
+      if (nowServer >= roundEndsAt) {
+        const nowLocal = Date.now();
+        if (nowLocal - lastExpiryCheckAtRef.current >= 1500) {
+          lastExpiryCheckAtRef.current = nowLocal;
+          void (async () => {
+            try {
+              const res = await fetch(`/api/rooms/${roomCode}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "check_timer",
+                  playerId,
+                }),
+              });
+              if (res.ok) {
+                const data = await res.json();
+                if (data.room) setRoom(data.room);
+                if (data.serverNow) {
+                  setServerClockOffsetMs(data.serverNow - Date.now());
+                }
+              }
+            } catch {
+              // Retry on next interval tick
+            }
+          })();
+        }
       }
     }, 250);
     return () => clearInterval(timer);
-  }, [room, serverClockOffsetMs, syncPhysicsToReact, submitProgressToServer]);
+  }, [
+    room,
+    playerId,
+    serverClockOffsetMs,
+    syncPhysicsToReact,
+    submitProgressToServer,
+  ]);
+
+  // Safety sync while sealed & waiting in multiplayer (catches any missed WS/SSE push on mobile/Vercel)
+  useEffect(() => {
+    if (!room || room.status !== "playing" || !lockedIn || !playerId) return;
+    const roomCode = room.code;
+    const iv = setInterval(async () => {
+      try {
+        const res = await fetch(
+          `/api/rooms/${encodeURIComponent(roomCode)}?playerId=${encodeURIComponent(playerId)}`,
+          { cache: "no-store" }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (data.room) setRoom(data.room);
+          if (data.serverNow) {
+            setServerClockOffsetMs(data.serverNow - Date.now());
+          }
+        }
+      } catch {
+        // Ignore transient sync error
+      }
+    }, 2500);
+    return () => clearInterval(iv);
+  }, [room, lockedIn, playerId]);
 
   // =========================================================================
-  // UNIVERSAL ROUTE REPLAY (Optimal OR Any Player's Route, Even Incomplete!)
+  // UNIVERSAL ROUTE REPLAY (Reference Route OR Any Player's Route, Even Incomplete!)
   // + Floating White Fading Chronicle Events Rising From Player on Globe!
   // =========================================================================
   const startPathReplay = useCallback(
@@ -849,7 +925,7 @@ export default function PeregrinuGame() {
 
       let rawPts: CompactPathPoint[] = [];
       let rawChr: ChronicleEntry[] = [];
-      let label = "Optimal Historical Route";
+      let label = "Reference Route";
       let color = "#b8860b";
 
       if (targetPathId === "best") {
@@ -916,13 +992,32 @@ export default function PeregrinuGame() {
     [room, currentRoundSpec, playerId, frameCamera, world]
   );
 
+  // Pick the winning route to auto-replay on reveal:
+  // If any finished player beats the Reference Route (lower score), replay that player's route instead!
+  const winningRevealPathId = useMemo<string>(() => {
+    if (!room || room.status !== "reveal" || !currentRoundSpec) return "best";
+    const refPts = currentRoundSpec.bestPath.totalPoints;
+    const subs = Object.values(room.submissions[room.currentRound] || {});
+    let bestPlayer: PlayerRoundSubmission | null = null;
+    for (const s of subs) {
+      if (!s.reachedDestination || !s.path || s.path.length === 0) continue;
+      if (
+        s.totalPoints < refPts &&
+        (!bestPlayer || s.totalPoints < bestPlayer.totalPoints)
+      ) {
+        bestPlayer = s;
+      }
+    }
+    return bestPlayer ? bestPlayer.playerId : "best";
+  }, [room, currentRoundSpec]);
+
   useEffect(() => {
     if (!room || room.status !== "reveal" || !currentRoundSpec) return;
-    const revKey = `${room.code}:R${room.currentRound}`;
+    const revKey = `${room.code}:R${room.currentRound}:${currentRoundSpec.startJdn}:${room.roundStartedAt ?? 0}`;
     if (revealTriggeredKeyRef.current === revKey) return;
     revealTriggeredKeyRef.current = revKey;
-    startPathReplay("best", true);
-  }, [room, currentRoundSpec, startPathReplay]);
+    startPathReplay(winningRevealPathId, true);
+  }, [room, currentRoundSpec, winningRevealPathId, startPathReplay]);
 
   useEffect(() => {
     if (!isReplayActive) return;
@@ -2895,19 +2990,19 @@ export default function PeregrinuGame() {
 
   const handleNextRound = async () => {
     if (!room) return;
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: "next_round" }));
-      return;
-    }
-    const res = await fetch(`/api/rooms/${room.code}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "next_round", playerId }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.room) setRoom(data.room);
-      if (data.serverNow) setServerClockOffsetMs(data.serverNow - Date.now());
+    try {
+      const res = await fetch(`/api/rooms/${room.code}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "next_round", playerId }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.room) setRoom(data.room);
+        if (data.serverNow) setServerClockOffsetMs(data.serverNow - Date.now());
+      }
+    } catch {
+      // Ignore transient network hiccup
     }
   };
 
@@ -2915,19 +3010,20 @@ export default function PeregrinuGame() {
     if (!room) return;
     initializedRoundKeyRef.current = "";
     revealTriggeredKeyRef.current = "";
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: "rematch", mode: room.mode }));
-      return;
-    }
-    const res = await fetch(`/api/rooms/${room.code}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "rematch", playerId, mode: room.mode }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.room) setRoom(data.room);
-      if (data.serverNow) setServerClockOffsetMs(data.serverNow - Date.now());
+    pushedBeforeExpiryRef.current = "";
+    try {
+      const res = await fetch(`/api/rooms/${room.code}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "rematch", playerId, mode: room.mode }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.room) setRoom(data.room);
+        if (data.serverNow) setServerClockOffsetMs(data.serverNow - Date.now());
+      }
+    } catch {
+      // Ignore transient network hiccup
     }
   };
 
@@ -2936,10 +3032,10 @@ export default function PeregrinuGame() {
     if (isReplayActive) {
       return [
         {
-          id: replayingPathId || "best",
+          id: replayingPathId || winningRevealPathId,
           label: replayingPathLabel,
           color: replayingPathColor,
-          isBest: replayingPathId === "best",
+          isBest: (replayingPathId || winningRevealPathId) === winningRevealPathId,
           points: cinematicTrail,
         },
       ];
@@ -2947,9 +3043,9 @@ export default function PeregrinuGame() {
     const lines: RenderedPathLine[] = [
       {
         id: "best",
-        label: "Optimal Historical Route",
+        label: "Reference Route",
         color: "#b8860b",
-        isBest: true,
+        isBest: winningRevealPathId === "best",
         points: currentRoundSpec.bestPath.path,
       },
     ];
@@ -2960,6 +3056,7 @@ export default function PeregrinuGame() {
         id: sub.playerId,
         label: sub.playerName,
         color: isSelf ? "#1f4b66" : sub.playerColor,
+        isBest: sub.playerId === winningRevealPathId,
         isSelf,
         points: sub.path,
       });
@@ -2970,6 +3067,7 @@ export default function PeregrinuGame() {
     currentRoundSpec,
     isReplayActive,
     replayingPathId,
+    winningRevealPathId,
     replayingPathLabel,
     replayingPathColor,
     cinematicTrail,
@@ -2977,30 +3075,40 @@ export default function PeregrinuGame() {
   ]);
 
   // Ordered run list for the Reveal Controller ring (Prev / Best / Next / Yours) with names & scores!
+  // Lowest score wins: if a finished player beats the Reference Route, they take the #1 "Best" slot.
   const revealRunOrder = useMemo<
     { id: string; name: string; points: number }[]
   >(() => {
     if (!room || room.status !== "reveal" || !currentRoundSpec) return [];
-    const subs = Object.values(room.submissions[room.currentRound] || {}).sort(
-      (a, b) => a.totalPoints - b.totalPoints
-    );
-    return [
-      {
-        id: "best",
-        name: "Optimal",
-        points: currentRoundSpec.bestPath.totalPoints,
-      },
-      ...subs.map((s) => ({
-        id: s.playerId,
-        name: s.playerName,
-        points: s.totalPoints,
-      })),
-    ];
+    const refRun = {
+      id: "best",
+      name: "Reference",
+      points: currentRoundSpec.bestPath.totalPoints,
+      reached: true,
+    };
+    const playerRuns = Object.values(
+      room.submissions[room.currentRound] || {}
+    ).map((s) => ({
+      id: s.playerId,
+      name: s.playerName,
+      points: s.totalPoints,
+      reached: s.reachedDestination,
+    }));
+    return [refRun, ...playerRuns]
+      .sort((a, b) => {
+        if (a.points !== b.points) return a.points - b.points;
+        // On tie, keep Reference ahead of players
+        if (a.id === "best") return -1;
+        if (b.id === "best") return 1;
+        return 0;
+      })
+      .map(({ id, name, points }) => ({ id, name, points }));
   }, [room, currentRoundSpec]);
 
+  const bestOverallRunId = revealRunOrder[0]?.id || "best";
   const activeRevealRunId = isReplayActive
-    ? replayingPathId || "best"
-    : selectedPathId || "best";
+    ? replayingPathId || bestOverallRunId
+    : selectedPathId || bestOverallRunId;
 
   const activeRevealIdx = Math.max(
     0,
@@ -3011,7 +3119,7 @@ export default function PeregrinuGame() {
     ? activeRevealRun.id === playerId
       ? `${activeRevealRun.name} (You)`
       : activeRevealRun.name
-    : "Optimal";
+    : "Reference";
 
   const hasOwnSubmission = Boolean(
     room &&
@@ -3093,9 +3201,9 @@ export default function PeregrinuGame() {
     } else if (replayPlaybackState === "paused") {
       setReplayPlaybackState("playing");
     } else {
-      startPathReplay(selectedPathId || "best", false);
+      startPathReplay(selectedPathId || bestOverallRunId, false);
     }
-  }, [replayPlaybackState, selectedPathId, startPathReplay]);
+  }, [replayPlaybackState, selectedPathId, bestOverallRunId, startPathReplay]);
 
   if (loadError) {
     return (
@@ -3196,6 +3304,10 @@ export default function PeregrinuGame() {
     medium === "sea" || (currentCity && currentCity.isPort)
   );
   const canSettleHere = Boolean(medium === "land" || currentCity !== null);
+
+  const isCurrentPlayerHost = Boolean(
+    room?.players.find((p) => p.id === playerId)?.isHost
+  );
 
   const lockedPlayersCount =
     room && room.status === "playing"
@@ -3773,28 +3885,56 @@ export default function PeregrinuGame() {
                   onClick={() => {
                     syncPhysicsToReact();
                     setLockedIn(true);
-                    submitProgressToServer({
+                    void submitProgressToServer({
                       reachedDestination: false,
                       lockedIn: true,
                       forceReplace: true,
+                      endRound: isCurrentPlayerHost,
                     });
                   }}
                   className="atlas-btn px-3 py-2 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  title="End expedition now and proceed to route replay & comparison"
+                  title={
+                    isCurrentPlayerHost
+                      ? "End round for everyone now and start route replay & comparison"
+                      : "End your expedition now and seal your current progress"
+                  }
                 >
                   <Flag className="w-3.5 h-3.5 text-[#8b261d] shrink-0" />
-                  <span>End & Replay</span>
+                  <span>
+                    {isCurrentPlayerHost || room.players.length <= 1
+                      ? "End & Replay"
+                      : "End & Seal"}
+                  </span>
                 </button>
               )}
 
               {lockedIn && (
-                <span
-                  id="route-sealed-hud-badge"
-                  className="flex items-center gap-1.5 bg-[#2e5938]/15 border border-[#2e5938] text-[#2e5938] font-bold px-3 py-1.5 text-xs whitespace-nowrap"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>Sealed</span>
-                </span>
+                <>
+                  <span
+                    id="route-sealed-hud-badge"
+                    className="flex items-center gap-1.5 bg-[#2e5938]/15 border border-[#2e5938] text-[#2e5938] font-bold px-3 py-1.5 text-xs whitespace-nowrap"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Sealed</span>
+                  </span>
+                  {isCurrentPlayerHost && room.players.length > 1 && (
+                    <button
+                      id="host-force-end-replay-button"
+                      type="button"
+                      onClick={() => {
+                        void submitProgressToServer({
+                          lockedIn: true,
+                          endRound: true,
+                        });
+                      }}
+                      className="atlas-btn px-3 py-1.5 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      title="End the round for all players and start replay now"
+                    >
+                      <Flag className="w-3.5 h-3.5 text-[#8b261d] shrink-0" />
+                      <span>End & Replay</span>
+                    </button>
+                  )}
+                </>
               )}
             </div>
           }
@@ -3807,7 +3947,7 @@ export default function PeregrinuGame() {
           replayState={replayPlaybackState}
           isOptimalIntroPlaying={isInitialOptimalIntro && isReplayActive}
           selectedRunLabel={activeRevealRunLabel}
-          isBestSelected={activeRevealRunId === "best"}
+          isBestSelected={activeRevealRunId === bestOverallRunId}
           isYoursSelected={activeRevealRunId === playerId}
           hasOwnSubmission={hasOwnSubmission}
           canCycleRuns={revealRunOrder.length > 1}
@@ -3819,7 +3959,7 @@ export default function PeregrinuGame() {
           onReplayToggle={handleReplayToggle}
           onReplayPrev={() => handleCycleRevealRun(-1)}
           onReplayNext={() => handleCycleRevealRun(1)}
-          onReplayBest={() => handleSelectRevealRun("best")}
+          onReplayBest={() => handleSelectRevealRun(bestOverallRunId)}
           onReplayYours={() => {
             if (hasOwnSubmission) handleSelectRevealRun(playerId);
           }}

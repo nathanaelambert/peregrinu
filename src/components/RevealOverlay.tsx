@@ -247,7 +247,7 @@ export default function RevealOverlay({
 
   const detailTitle = inspectedPlayerSub
     ? `${inspectedPlayerSub.playerName}${inspectedPlayerSub.playerId === playerId ? " (Your Route)" : ""}`
-    : "Optimal Historical Route (Benchmark)";
+    : "Reference Route";
   const detailColor = inspectedPlayerSub
     ? inspectedPlayerSub.playerId === playerId
       ? "#1f4b66"
@@ -306,7 +306,7 @@ export default function RevealOverlay({
           style={{ backgroundColor: detailColor }}
         />
         <span className="font-serif-atlas text-xs font-bold text-[#23170e] whitespace-nowrap">
-          {inspectedPlayerSub ? inspectedPlayerSub.playerName : "Optimal Route"}
+          {inspectedPlayerSub ? inspectedPlayerSub.playerName : "Reference Route"}
         </span>
         <ChevronRight className="w-4 h-4 text-[#59432a] shrink-0" />
       </button>

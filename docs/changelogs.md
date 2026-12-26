@@ -6,16 +6,22 @@
 1. The level generation is boring and repetitive. 
 
 
+## 2026 ?? - Mobile
+1. Performances are terrible on mobile. The interction is very laggy. Sailing and moving around with the globe is very choppy. Investigate this.
 
+## 2026 Dec 26 11:45 - Reference Route
+1. The multiplayer game Replay is not working. When the host clics "End & Replay" nothing happens. When the timer ends nothing happens. When all player sealed their route nothing happens. In all these 3 cases the replay animation should play on every player's screen and next round should prepare. 
+2. The replay's "optimal route" cheats by crossing land with the boat sometimes. This must be fixed. It's okay if the optimal route takes a shourt detour. A slightly less optimal solution is always preferable over a cheating one.
+3. The "optimal route" should be renamed "reference route". If A player beats the reference route, the replay animation should show the route of that player instead of the refenrece route.
+4. Scoring must be modified when player don't finish their route. Instead of having an arbitrary score penalty the penalty must depend on how far they are from an actual solution. Compute this as follows: Add the reference score to the unfinished score. If the attempt ending country difers from the destination country, add the reference score a second time. Add the cost of traveling (wander) the straight line (great circle) distance from the current position to the target city.
 
-## 2026 Dec 18 20:30 - Multiplayer
+--------------------------------------------------------------------------------------
+--------------------------------------------------------------------------------------
+## 2026 Dec 19 11:30 - Multiplayer
 1. Assign a random nickname to players when they join a room. I don't want all players to be called "Marco Polo". Let players choose their nickname.
 2. The client polls the room every 2s or so. This should be changed where the client establishes a websocket with the room instead.
 3. The app is very slow for clients tat are not the host. The app should be local first. All the info about the map geometry, polities, and events can be downloaded in the background from the moment players request the homepage with the lobby for both hosts and guests. The server only needs to push events like "round start {start_date}, {start_city}, {destination_city}", "round_end", "player_joined" to players in a room.
 4. Pressing "Begin Solo Expedition" takes a surprisingly long time. Check what is slowing things down. Show me the trace of the call for both the host and the guest. If it's recovering all the geogspatial data from the db and compiling it into usable elements this can be optimized as follows: we know exactly what player are gonna need (the whole map and all events). This can be precompiled + compressed as a resource that is sent in a non-blocking way to clients. This resource rarely expires (unless I update the map in a later change), so it can be cached by clients locally and it should be kept so that it doesn't need to be refetched every day. 
-
---------------------------------------------------------------------------------------
---------------------------------------------------------------------------------------
 ## 2026 Dec 17 09:20 - Event Seam
 1. Make sure that historical events are precise. On 18 Jan 1871 the event is labeled "Unification of Germany". But the Bamana Empire is affected by this event (ends the empire). In fact the empire falls to the Toucouleur at the battle of Segou in 1861 (10 years prior). 
 2. Anchor `1886-01-01` to CShapes 2.0 & Eliminate All `aourednik` Snapshot Diffs: Remove all 5 coarse pre-1886 `aourednik` snapshot diff buckets (`1800`, `1815`, `1871`, `1878`, `1885`) and the 791-region `1886-01-01` dataset handoff seam in `scripts/build_world_db.py`. Keep `aourednik` strictly as a spatial region-boundary reference, never as a time-tick diff source.

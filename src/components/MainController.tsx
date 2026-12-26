@@ -484,7 +484,7 @@ export default function MainController({
   onConfirmSettle,
   replayState = "idle",
   isOptimalIntroPlaying = false,
-  selectedRunLabel = "Optimal",
+  selectedRunLabel = "Reference",
   isBestSelected = true,
   isYoursSelected = false,
   hasOwnSubmission = false,
@@ -515,12 +515,12 @@ export default function MainController({
           {
             id: "controller-replay-best-button",
             label: "Best",
-            subLabel: bestSlot?.name || "Optimal",
+            subLabel: bestSlot?.name || "Reference",
             pointsText: formatPts(bestSlot?.points),
             pointsId: "controller-replay-best-score",
             title: bestSlot
               ? `Select Best: ${bestSlot.name} (${formatPts(bestSlot.points)})`
-              : "Select Optimal Historical Route",
+              : "Select Reference Route",
             startDeg: -135,
             endDeg: -45,
             orientation: "vertical",
@@ -848,7 +848,7 @@ export default function MainController({
               type="button"
               onClick={() => onSkipOptimalIntro?.()}
               className="w-[120px] h-[120px] rounded-full bg-[#8b261d] hover:bg-[#a32e23] active:scale-[0.98] text-[#faf4e4] border-2 border-[#f6eed9] shadow-[inset_0_2px_10px_rgba(24,10,6,0.35)] flex flex-col items-center justify-center px-3 text-center transition cursor-pointer"
-              title="Skip Optimal Route replay and view all expedition routes"
+              title="Skip intro replay and view all expedition routes"
             >
               <SkipForward className="w-7 h-7 fill-current mb-1" />
               <span className="font-serif-atlas text-sm font-bold uppercase tracking-widest leading-none">

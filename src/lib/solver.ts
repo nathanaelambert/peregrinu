@@ -307,7 +307,9 @@ export class SpaceTimeSolver {
     destCityId: number,
     startJdn: number,
     mode: GameMode,
-    maxYearsHorizon = 80
+    maxYearsHorizon = 80,
+    blockedSeaPairs?: Set<number>,
+    retryDepth = 0
   ): RoundSpec["bestPath"] | null {
     const cities = this.world.cities;
     const nCities = cities.length;
@@ -439,6 +441,11 @@ export class SpaceTimeSolver {
         for (let i = 0; i < polityPorts.length; i++) {
           const vPort = polityPorts[i];
           if (vPort.id === uId) continue;
+          if (blockedSeaPairs) {
+            const pairKey =
+              uId < vPort.id ? uId * 8192 + vPort.id : vPort.id * 8192 + uId;
+            if (blockedSeaPairs.has(pairKey)) continue;
+          }
           const seaCost = this.seaRouter.computeCostOnly(uCity, vPort, mode, curJdn);
           if (!seaCost) continue;
           const ns = tIdx * nCities + vPort.id;
@@ -623,13 +630,34 @@ export class SpaceTimeSolver {
         const pid = this.world.getCityOwnerAt(vCity.id, step.jdn);
         const pName = this.world.polities[pid]?.name || "Territory";
         const route = this.seaRouter.computeRoute(uCity, vCity, mode, step.jdn);
-        const legKm = route ? route.totalKm : step.kmFromPrev;
-        const legPts = route ? route.totalPoints : step.kmFromPrev * 0.12;
+        if (!route || route.coords.length < 2) {
+          // Never allow a cheating land-crossing fallback sea leg: ban this port pair and re-solve!
+          if (retryDepth < 4) {
+            const nextBlocked = new Set<number>(blockedSeaPairs);
+            const pairKey =
+              uCity.id < vCity.id
+                ? uCity.id * 8192 + vCity.id
+                : vCity.id * 8192 + uCity.id;
+            nextBlocked.add(pairKey);
+            return this.solve(
+              startCityId,
+              destCityId,
+              startJdn,
+              mode,
+              maxYearsHorizon,
+              nextBlocked,
+              retryDepth + 1
+            );
+          }
+          return null;
+        }
+        const legKm = route.totalKm;
+        const legPts = route.totalPoints;
         seaKm += legKm;
         exactTotalPts += legPts;
 
         const arrivalText = `${getCityDisplayName(vCity, step.jdn)}, ${pName}`;
-        if (route && route.coords.length >= 2) {
+        {
           const [hALat, hALng] = route.coords[0];
           const [hBLat, hBLng] = route.coords[route.coords.length - 1];
           const startTransferKm = haversineKm(uCity.lat, uCity.lng, hALat, hALng);
@@ -672,17 +700,6 @@ export class SpaceTimeSolver {
               event: arrivalText,
             });
           }
-        } else {
-          path.push({
-            lat: vCity.lat,
-            lng: vCity.lng,
-            jdn: step.jdn,
-            medium: "sea",
-            pawnState: "boat",
-            polityId: pid,
-            cityId: vCity.id,
-            event: arrivalText,
-          });
         }
 
         summarySteps.push(arrivalText);

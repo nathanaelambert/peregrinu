@@ -1,7 +1,12 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { haversineKm } from "./geography";
+import {
+  haversineKm,
+  initialBearingRad,
+  landPointsPerKm,
+  stepLatLng,
+} from "./geography";
 import {
   GameMode,
   PlayerRoundSubmission,
@@ -42,6 +47,39 @@ const PLAYER_PALETTE = [
 declare global {
   // eslint-disable-next-line no-var
   var __peregrinuRooms: Map<string, RoomState> | undefined;
+  // eslint-disable-next-line no-var
+  var __peregrinuRoomLocks: Map<string, Promise<unknown>> | undefined;
+}
+
+/**
+ * Per-room async mutex so concurrent player submissions / seals / timer checks
+ * never overwrite each other's `lockedIn` flags in memory, tmp disk, or Redis KV.
+ */
+export async function withRoomLock<T>(
+  code: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const clean = code.trim().toUpperCase();
+  if (!globalThis.__peregrinuRoomLocks) {
+    globalThis.__peregrinuRoomLocks = new Map();
+  }
+  const locks = globalThis.__peregrinuRoomLocks;
+  const prev = locks.get(clean) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((res) => {
+    release = res;
+  });
+  const chained = prev.catch(() => {}).then(() => current);
+  locks.set(clean, chained);
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (locks.get(clean) === chained) {
+      locks.delete(clean);
+    }
+  }
 }
 
 function getMemoryMap(): Map<string, RoomState> {
@@ -159,23 +197,24 @@ export async function loadRoom(code: string): Promise<RoomState | null> {
     return kvRoom;
   }
   const map = getMemoryMap();
-  if (!map.has(clean)) {
-    // Refresh from tmp disk in case another local worker wrote it
-    try {
-      if (fs.existsSync(TMP_STORE_PATH)) {
-        const raw = JSON.parse(fs.readFileSync(TMP_STORE_PATH, "utf8")) as Record<
-          string,
-          RoomState
-        >;
-        if (raw[clean]) {
-          map.set(clean, raw[clean]);
-        }
+  const memRoom = map.get(clean) || null;
+  // Always check tmp disk for newer updatedAt in case another local worker wrote an update
+  try {
+    if (fs.existsSync(TMP_STORE_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(TMP_STORE_PATH, "utf8")) as Record<
+        string,
+        RoomState
+      >;
+      const diskRoom = raw[clean];
+      if (diskRoom && (!memRoom || diskRoom.updatedAt > memRoom.updatedAt)) {
+        map.set(clean, diskRoom);
+        return diskRoom;
       }
-    } catch {
-      // Ignore
     }
+  } catch {
+    // Ignore
   }
-  return map.get(clean) || null;
+  return memRoom;
 }
 
 export async function saveRoom(room: RoomState): Promise<void> {
@@ -337,8 +376,8 @@ export async function startMatchOnRoom(
   room.roundDurationSec = getModeDurationSec(room.mode);
   room.worldVersion = getWorldVersion();
   const { solver } = getServerSolver();
-  // Fast start: pick (startCityId, destCityId, startJdn) without blocking on all 3 full bestPath solves!
-  // Each round's exact optimal path is solved cleanly at round_end / reveal.
+  // Fast start: pick (startCityId, destCityId, startJdn) without blocking on all 3 full reference solves!
+  // Each round's exact reference path is solved cleanly at round_end / reveal.
   room.rounds = solver.generateRounds(room.totalRounds, room.mode, false);
   room.submissions = { 1: {}, 2: {}, 3: {} };
   room.currentRound = 1;
@@ -421,10 +460,51 @@ export function ensureRoundBestPath(room: RoomState, roundNum: number): void {
 }
 
 /**
- * Check if round timer expired or all players locked in; if so, finalize round scores & enter "reveal"
+ * Computes the cost of wandering along the straight-line (great-circle) path
+ * from (fromLat, fromLng) to (toLat, toLng).
+ * - In efficient/quick mode: 1.0 pts/km -> exact great-circle distance in km.
+ * - In adventurer mode: integrates `landPointsPerKm` terrain multiplier along the arc.
  */
-export async function checkAndAdvanceRoundTimer(
-  room: RoomState
+export function computeGreatCircleWanderCost(
+  fromLat: number,
+  fromLng: number,
+  toLat: number,
+  toLng: number,
+  mode: GameMode,
+  terrainGrid: number[]
+): number {
+  const totalKm = haversineKm(fromLat, fromLng, toLat, toLng);
+  if (totalKm <= 0.01) return 0;
+  if (mode !== "adventurer") {
+    return totalKm;
+  }
+  const steps = Math.max(1, Math.min(180, Math.ceil(totalKm / 60)));
+  const stepKm = totalKm / steps;
+  const brg = initialBearingRad(fromLat, fromLng, toLat, toLng);
+  let curLat = fromLat;
+  let curLng = fromLng;
+  let cost = 0;
+  for (let i = 0; i < steps; i++) {
+    const mid = stepLatLng(curLat, curLng, brg, stepKm * 0.5);
+    const mult = landPointsPerKm(mode, mid.lat, mid.lng, terrainGrid);
+    cost += stepKm * mult;
+    if (i + 1 < steps) {
+      const next = stepLatLng(curLat, curLng, brg, stepKm);
+      curLat = next.lat;
+      curLng = next.lng;
+    }
+  }
+  return cost;
+}
+
+/**
+ * Finalizes the active round (computing the Reference Route first, applying the
+ * distance- and country-based unfinished attempt penalty, updating standings, and
+ * transitioning `room.status` to `"reveal"`).
+ */
+export async function finalizePlayingRound(
+  room: RoomState,
+  forceEnd = false
 ): Promise<boolean> {
   if (room.status !== "playing") return false;
 
@@ -436,12 +516,16 @@ export async function checkAndAdvanceRoundTimer(
   const timerExpired =
     room.roundEndsAt !== null && Date.now() >= room.roundEndsAt;
 
-  if (!allLocked && !timerExpired) {
+  if (!forceEnd && !allLocked && !timerExpired) {
     return false;
   }
 
+  // Solve the Reference Route FIRST so its score is available for unfinished penalties!
+  ensureRoundBestPath(room, roundNum);
+
   const { world } = getServerSolver();
   const rSpec = room.rounds[roundNum - 1];
+  const refScore = Math.max(0, Math.round(rSpec.bestPath.totalPoints));
   const startCity = world.cities[rSpec.startCityId];
   const destCity = world.cities[rSpec.destCityId];
   const startPolityId = world.getCityOwnerAt(startCity.id, rSpec.startJdn);
@@ -449,14 +533,26 @@ export async function checkAndAdvanceRoundTimer(
   for (const p of room.players) {
     let sub = subs[p.id];
     if (!sub) {
-      // Player submitted nothing at all before timer expired -> DNF fallback at starting city
-      const remKm = haversineKm(
+      // Player submitted nothing at all before round ended -> unfinished attempt at starting city
+      const destPolityAtStart = world.getCityOwnerAt(
+        destCity.id,
+        rSpec.startJdn
+      );
+      const differsCountry =
+        startPolityId <= 0 ||
+        destPolityAtStart <= 0 ||
+        startPolityId !== destPolityAtStart;
+      const straightWanderPts = computeGreatCircleWanderCost(
         startCity.lat,
         startCity.lng,
         destCity.lat,
-        destCity.lng
+        destCity.lng,
+        room.mode,
+        world.terrainGrid
       );
-      const dnfPts = 50000 + Math.round(remKm * 2);
+      const dnfPts = Math.round(
+        refScore + (differsCountry ? refScore : 0) + straightWanderPts
+      );
       sub = {
         playerId: p.id,
         playerName: p.name,
@@ -475,15 +571,17 @@ export async function checkAndAdvanceRoundTimer(
             lng: startCity.lng,
             jdn: rSpec.startJdn,
             medium: "land",
+            pawnState: "stagecoach",
             polityId: startPolityId,
             cityId: startCity.id,
-            event: "Did not reach destination before timer expired",
+            event: "Did not reach destination before round ended",
           },
         ],
-        summarySteps: ["Did not reach destination in time (DNF penalty)"],
+        summarySteps: ["Did not reach destination before round ended"],
         chronicle: [
           {
-            text: "Did not reach destination before timer expired",
+            kind: "arrival",
+            text: "Did not reach destination before round ended",
             jdn: rSpec.startJdn,
             lat: startCity.lat,
             lng: startCity.lng,
@@ -496,20 +594,40 @@ export async function checkAndAdvanceRoundTimer(
       };
       subs[p.id] = sub;
     } else if (!sub.reachedDestination) {
-      // Player moved partially, apply DNF penalty on top of accumulated points + remaining distance
+      // Unfinished penalty:
+      //   unfinishedScore + referenceScore
+      //   + (endingCountry !== destinationCountry ? referenceScore : 0)
+      //   + straight-line (great-circle) wander cost from current position to target city
       const lastPt = sub.path[sub.path.length - 1] || {
         lat: startCity.lat,
         lng: startCity.lng,
+        jdn: rSpec.startJdn,
+        polityId: startPolityId,
       };
-      const remKm = haversineKm(
+      const endJdn = lastPt.jdn ?? rSpec.startJdn;
+      const endPolityId =
+        lastPt.polityId > 0
+          ? lastPt.polityId
+          : world.getPolityAtPoint(lastPt.lng, lastPt.lat, endJdn);
+      const destPolityId = world.getCityOwnerAt(destCity.id, endJdn);
+      const differsCountry =
+        endPolityId <= 0 ||
+        destPolityId <= 0 ||
+        endPolityId !== destPolityId;
+      const straightWanderPts = computeGreatCircleWanderCost(
         lastPt.lat,
         lastPt.lng,
         destCity.lat,
-        destCity.lng
+        destCity.lng,
+        room.mode,
+        world.terrainGrid
       );
-      sub.totalPoints = Math.max(
-        sub.totalPoints,
-        40000 + Math.round(sub.totalPoints + remKm * 2)
+      const unfinishedPts = Math.max(0, sub.totalPoints);
+      sub.totalPoints = Math.round(
+        unfinishedPts +
+          refScore +
+          (differsCountry ? refScore : 0) +
+          straightWanderPts
       );
       sub.lockedIn = true;
     } else {
@@ -524,11 +642,36 @@ export async function checkAndAdvanceRoundTimer(
     p.readyForNext = false;
   }
 
-  ensureRoundBestPath(room, roundNum);
   room.submissions[roundNum] = subs;
   room.status = "reveal";
   await saveRoom(room);
   return true;
+}
+
+/**
+ * Check if round timer expired or all players locked in; if so, finalize round scores & enter "reveal"
+ */
+export async function checkAndAdvanceRoundTimer(
+  room: RoomState
+): Promise<boolean> {
+  return finalizePlayingRound(room, false);
+}
+
+/**
+ * Immediately ends the active round (e.g. when the host clicks "End & Replay"),
+ * optionally saving the host's latest submission first, then finalizing scores & reveal.
+ */
+export async function forceEndRoundOnRoom(
+  room: RoomState,
+  hostPlayer: RoomPlayer,
+  incoming?: Partial<PlayerRoundSubmission>,
+  forceReplace = false
+): Promise<boolean> {
+  if (room.status !== "playing") return false;
+  if (incoming) {
+    applySubmissionToRoom(room, hostPlayer, incoming, forceReplace);
+  }
+  return finalizePlayingRound(room, true);
 }
 
 export async function advanceToNextRoundOrFinish(
@@ -600,18 +743,12 @@ export function compactSubmissionPath(
   return out;
 }
 
-export async function recordPlayerSubmission(
+function applySubmissionToRoom(
   room: RoomState,
   player: RoomPlayer,
   incoming: Partial<PlayerRoundSubmission>,
   forceReplace = false
-): Promise<{
-  savedSubmission?: PlayerRoundSubmission;
-  advancedToReveal: boolean;
-}> {
-  if (room.status !== "playing") {
-    return { advancedToReveal: false };
-  }
+): PlayerRoundSubmission {
   const roundNum = room.currentRound;
   if (!room.submissions[roundNum]) {
     room.submissions[roundNum] = {};
@@ -649,20 +786,38 @@ export async function recordPlayerSubmission(
   ) {
     prevSub.lockedIn = prevSub.lockedIn || newSub.lockedIn;
     room.submissions[roundNum][player.id] = prevSub;
+  } else if (prevSub && prevSub.lockedIn && !newSub.lockedIn && !forceReplace) {
+    // Never let a stale periodic partial sync unlock a player who already sealed!
+    room.submissions[roundNum][player.id] = prevSub;
   } else {
     room.submissions[roundNum][player.id] = newSub;
   }
+  return room.submissions[roundNum][player.id];
+}
 
+export async function recordPlayerSubmission(
+  room: RoomState,
+  player: RoomPlayer,
+  incoming: Partial<PlayerRoundSubmission>,
+  forceReplace = false
+): Promise<{
+  savedSubmission?: PlayerRoundSubmission;
+  advancedToReveal: boolean;
+}> {
+  if (room.status !== "playing") {
+    return { advancedToReveal: false };
+  }
+  const saved = applySubmissionToRoom(room, player, incoming, forceReplace);
   await saveRoom(room);
   const advancedToReveal = await checkAndAdvanceRoundTimer(room);
   return {
-    savedSubmission: room.submissions[roundNum][player.id],
+    savedSubmission: room.submissions[room.currentRound]?.[player.id] || saved,
     advancedToReveal,
   };
 }
 
 /**
- * Hide other players' movements, optimal paths, and prior rounds' bloat while status === "playing"
+ * Hide other players' movements, reference paths, and prior rounds' bloat while status === "playing"
  */
 export function sanitizeRoomForViewer(
   room: RoomState,
