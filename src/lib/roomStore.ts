@@ -376,9 +376,9 @@ export async function startMatchOnRoom(
   room.roundDurationSec = getModeDurationSec(room.mode);
   room.worldVersion = getWorldVersion();
   const { solver } = getServerSolver();
-  // Fast start: pick (startCityId, destCityId, startJdn) without blocking on all 3 full reference solves!
-  // Each round's exact reference path is solved cleanly at round_end / reveal.
-  room.rounds = solver.generateRounds(room.totalRounds, room.mode, false);
+  // Always solve & strictly validate every round's Reference Route before presenting any level!
+  room.rounds = solver.generateRounds(room.totalRounds, room.mode, true);
+  room.totalRounds = room.rounds.length;
   room.submissions = { 1: {}, 2: {}, 3: {} };
   room.currentRound = 1;
   room.status = "playing";

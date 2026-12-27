@@ -25,6 +25,7 @@
 3. The "optimal route" should be renamed "reference route". If A player beats the reference route, the replay animation should show the route of that player instead of the refenrece route.
 4. Scoring must be modified when player don't finish their route. Instead of having an arbitrary score penalty the penalty must depend on how far they are from an actual solution. Compute this as follows: Add the reference score to the unfinished score. If the attempt ending country difers from the destination country, add the reference score a second time. Add the cost of traveling (wander) the straight line (great circle) distance from the current position to the target city.
 5. the reference route is even more broken now. The route must respect the rules of the game. It cannot cross borders, it cannot change between sailing and wandering without being in a city. It must behave like a player. 
+6. the level generator should ony generate levels with a valid route. If there is no valid route. The level is not presented to the user.
 
 ## 2026 Dec 19 11:30 - Multiplayer
 1. Assign a random nickname to players when they join a room. I don't want all players to be called "Marco Polo". Let players choose their nickname.

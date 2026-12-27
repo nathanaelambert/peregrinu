@@ -7,7 +7,7 @@ import {
   isoToJdn,
   landPointsPerKm,
 } from "./geography";
-import { MaritimeRouter } from "./seaRouter";
+import { MaritimeRouter, isWaterSegmentClear } from "./seaRouter";
 import {
   ChronicleEntry,
   CompactPathPoint,
@@ -1276,20 +1276,123 @@ export class SpaceTimeSolver {
     };
   }
 
+  /**
+   * Strict player-rules validator for a candidate Reference Route.
+   * Ensures the route starts at `startCityId`, reaches `destCityId`, stays strictly
+   * inside authorized borders on land, stays strictly on navigable water at sea,
+   * never changes mode outside an owned port city, and never changes country/date while moving.
+   */
+  public validateReferencePath(
+    startCityId: number,
+    destCityId: number,
+    startJdn: number,
+    bestPath: RoundSpec["bestPath"] | null | undefined
+  ): boolean {
+    if (!bestPath || !Array.isArray(bestPath.path) || bestPath.path.length < 2) {
+      return false;
+    }
+    const pts = bestPath.path;
+    const startCity = this.world.cities[startCityId];
+    const destCity = this.world.cities[destCityId];
+    if (!startCity || !destCity) return false;
+
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (first.jdn !== startJdn) return false;
+    if (haversineKm(first.lat, first.lng, startCity.lat, startCity.lng) > 10) {
+      return false;
+    }
+    if (
+      last.cityId !== destCityId &&
+      haversineKm(last.lat, last.lng, destCity.lat, destCity.lng) > 100
+    ) {
+      return false;
+    }
+
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i];
+      const p1 = pts[i + 1];
+      const distKm = haversineKm(p0.lat, p0.lng, p1.lat, p1.lng);
+      const isSettle = p1.jdn > p0.jdn && distKm < 1.0;
+      if (isSettle) continue;
+
+      // Country & date cannot change while moving
+      if (p0.jdn !== p1.jdn || p0.polityId !== p1.polityId || p1.polityId <= 0) {
+        return false;
+      }
+
+      // Mode switch (land <-> sea) MUST occur strictly at an owned port city
+      if (i > 0 && pts[i].medium !== p1.medium) {
+        const atOwnedPort =
+          p0.cityId !== undefined &&
+          Boolean(this.world.cities[p0.cityId]?.isPort) &&
+          this.world.getCityOwnerAt(p0.cityId, p0.jdn) === p0.polityId;
+        if (!atOwnedPort) return false;
+      }
+
+      if (p1.medium === "land") {
+        const owners = this.world.getOwnersAtJdn(p1.jdn);
+        const cuts = this.world.getActiveCanalCutKeys(p1.jdn);
+        if (
+          !isLandSegmentValid(
+            p0.lat,
+            p0.lng,
+            p1.lat,
+            p1.lng,
+            this.world,
+            owners,
+            p1.polityId,
+            cuts,
+            5
+          )
+        ) {
+          return false;
+        }
+      } else {
+        const isHarborLaunch =
+          p0.cityId !== undefined &&
+          Boolean(this.world.cities[p0.cityId]?.isPort) &&
+          distKm <= 30;
+        const isHarborDock =
+          p1.cityId !== undefined &&
+          Boolean(this.world.cities[p1.cityId]?.isPort) &&
+          distKm <= 30;
+        if (
+          !isHarborLaunch &&
+          !isHarborDock &&
+          !isWaterSegmentClear(
+            p0.lat,
+            p0.lng,
+            p1.lat,
+            p1.lng,
+            this.world,
+            p1.jdn,
+            5
+          )
+        ) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
   public generateRounds(
     count: number,
     mode: GameMode,
-    solveBestPathsImmediately = true
+    _solveBestPathsImmediately = true
   ): RoundSpec[] {
+    void _solveBestPathsImmediately;
     const cities = this.world.cities;
     const rounds: RoundSpec[] = [];
 
     // // Rich historical windows across 1790..1990 (Napoleonic/19th c., pre-WWI, Interwar/WWII, Cold War/Decolonization)
     // const eraWindows: [number, number][] = [
-    //   [isoToJdn("1790-01-01"), isoToJdn("1875-01-01")],
-    //   [isoToJdn("1900-01-01"), isoToJdn("1916-01-01")],
-    //   [isoToJdn("1936-01-01"), isoToJdn("1958-01-01")],
-    //   [isoToJdn("1946-01-01"), isoToJdn("1990-01-01")],
+    //   [isoToJdn("1790-01-01"), isoToJdn("1850-01-01")],
+    //   [isoToJdn("1850-01-01"), isoToJdn("1900-01-01")],
+    //   [isoToJdn("1900-01-01"), isoToJdn("1950-01-01")],
+    //   [isoToJdn("1950-01-01"), isoToJdn("2000-01-01")],
     // ];
     // for debug
     const eraWindows: [number, number][] = [
@@ -1307,7 +1410,8 @@ export class SpaceTimeSolver {
       const [minJdn, maxJdn] = eraWindows[r % eraWindows.length];
       let chosen: RoundSpec | null = null;
 
-      for (let attempt = 0; attempt < 14; attempt++) {
+      // Never accept a generated level unless a full, strictly legal Reference Route exists!
+      for (let attempt = 0; attempt < 28; attempt++) {
         const startJdn =
           minJdn + Math.floor(Math.random() * (maxJdn - minJdn + 1));
         const owners = this.world.getOwnersAtJdn(startJdn);
@@ -1328,28 +1432,70 @@ export class SpaceTimeSolver {
           usedCityIds,
           35
         );
-        if (destId !== null) {
-          if (!solveBestPathsImmediately) {
-            usedCityIds.add(startCity.id);
-            usedCityIds.add(destId);
+        if (destId === null) continue;
+
+        // Bound retries during generation (start retryDepth=5 -> at most 3 retries) so
+        // tricky island-split pairs are discarded quickly in favor of clean legal routes
+        const best = this.solve(
+          startCity.id,
+          destId,
+          startJdn,
+          mode,
+          45,
+          undefined,
+          5
+        );
+        if (
+          best &&
+          this.validateReferencePath(startCity.id, destId, startJdn, best)
+        ) {
+          usedCityIds.add(startCity.id);
+          usedCityIds.add(destId);
+          chosen = {
+            roundNumber: r + 1,
+            startCityId: startCity.id,
+            destCityId: destId,
+            startJdn,
+            bestPath: best,
+          };
+          break;
+        }
+      }
+
+      if (!chosen) {
+        const fallbacks: [string, string, string][] = [
+          ["Paris", "Dakar", "1939-06-01"],
+          ["Strasbourg", "Mumbai", "1913-06-01"],
+          ["Hong Kong", "Vladivostok", "1988-06-01"],
+          ["Marseille", "Aden", "1880-06-01"],
+          ["Lisbon", "Maputo", "1950-06-01"],
+          ["London", "Kingston", "1945-06-01"],
+        ];
+        for (let fi = 0; fi < fallbacks.length; fi++) {
+          const [sName, dName, fbDate] =
+            fallbacks[(r + fi) % fallbacks.length];
+          const fbJdn = isoToJdn(fbDate);
+          const c1 = cities.find(
+            (c) => c.name === sName && !usedCityIds.has(c.id)
+          );
+          const c2 = cities.find(
+            (c) => c.name === dName && !usedCityIds.has(c.id)
+          );
+          if (!c1 || !c2) continue;
+          const best =
+            this.solve(c1.id, c2.id, fbJdn, mode, 80) ||
+            this.solve(c1.id, c2.id, fbJdn, mode, 160);
+          if (
+            best &&
+            this.validateReferencePath(c1.id, c2.id, fbJdn, best)
+          ) {
+            usedCityIds.add(c1.id);
+            usedCityIds.add(c2.id);
             chosen = {
               roundNumber: r + 1,
-              startCityId: startCity.id,
-              destCityId: destId,
-              startJdn,
-              bestPath: EMPTY_BEST_PATH(),
-            };
-            break;
-          }
-          const best = this.solve(startCity.id, destId, startJdn, mode, 40);
-          if (best) {
-            usedCityIds.add(startCity.id);
-            usedCityIds.add(destId);
-            chosen = {
-              roundNumber: r + 1,
-              startCityId: startCity.id,
-              destCityId: destId,
-              startJdn,
+              startCityId: c1.id,
+              destCityId: c2.id,
+              startJdn: fbJdn,
               bestPath: best,
             };
             break;
@@ -1357,38 +1503,9 @@ export class SpaceTimeSolver {
         }
       }
 
-      if (!chosen) {
-        const fallbacks: [string, string, string][] = [
-          ["Strasbourg", "Mumbai", "1913-06-01"],
-          ["Paris", "Dakar", "1939-06-01"],
-          ["Hong Kong", "Vladivostok", "1988-06-01"],
-        ];
-        const [sName, dName, fbDate] = fallbacks[r % fallbacks.length];
-        const fbJdn = isoToJdn(fbDate);
-        const c1 =
-          cities.find((c) => c.name === sName && !usedCityIds.has(c.id)) ||
-          cities[r * 7];
-        const c2 =
-          cities.find((c) => c.name === dName && !usedCityIds.has(c.id)) ||
-          cities[r * 7 + 3];
-        usedCityIds.add(c1.id);
-        usedCityIds.add(c2.id);
-        const pid1 = this.world.getCityOwnerAt(c1.id, fbJdn);
-        const best = solveBestPathsImmediately
-          ? this.solve(c1.id, c2.id, fbJdn, mode, 120) ||
-            this.solve(c1.id, c2.id, fbJdn, mode, 240) ||
-            EMPTY_BEST_PATH()
-          : EMPTY_BEST_PATH();
-        chosen = {
-          roundNumber: r + 1,
-          startCityId: c1.id,
-          destCityId: c2.id,
-          startJdn: fbJdn,
-          bestPath: best,
-        };
+      if (chosen) {
+        rounds.push(chosen);
       }
-
-      rounds.push(chosen);
     }
 
     return rounds;
